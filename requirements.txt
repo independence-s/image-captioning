@@ -1,0 +1,6 @@
+# CUDA build (matches RTX 4060 / driver 616.56 on WSL2).
+# Recreate with:  uv pip install -r requirements.txt
+torch
+torchvision
+pillow
+pytest
