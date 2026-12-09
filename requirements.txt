@@ -4,3 +4,4 @@ torch
 torchvision
 pillow
 pytest
+pycocoevalcap==1.2

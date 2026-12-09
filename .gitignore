@@ -16,7 +16,7 @@ checkpoints/*
 !checkpoints/.gitkeep
 outputs/*
 !outputs/.gitkeep
-data/
+/data/
 wandb/
 runs/
 
