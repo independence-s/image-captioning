@@ -85,6 +85,7 @@ class ContextCaptionModel(nn.Module):
         freeze_encoder=True,
         attention_dim=512,
         mode="attention",
+        attention_gate=False,
     ):
         super().__init__()
 
@@ -92,6 +93,8 @@ class ContextCaptionModel(nn.Module):
             raise ValueError(
                 f"Unsupported mode: {mode!r}; expected 'attention' or 'uniform'"
             )
+        if attention_gate and mode != "attention":
+            raise ValueError("Attention gate requires attention mode")
 
         self.mode = mode
         self.vocab_size = vocab_size
@@ -132,6 +135,10 @@ class ContextCaptionModel(nn.Module):
         else:
             self.attention = None
 
+        self.attention_gate = (
+            nn.Linear(hidden_dim, self.feature_dim) if attention_gate else None
+        )
+
     def init_hidden(self, features):
         """Initialize ``h`` and ``c`` from the mean spatial feature."""
         pooled = features.mean(dim=1)
@@ -162,6 +169,9 @@ class ContextCaptionModel(nn.Module):
         """
         embedding = self.embedding(input_tokens)
         context, weights = self.attend(features, h, projected)
+        if self.attention_gate is not None:
+            # Scale the context channels using the pre-step hidden state.
+            context = context * torch.sigmoid(self.attention_gate(h))
         lstm_input = torch.cat([embedding, context], dim=1)
         h, c = self.lstm_cell(lstm_input, (h, c))
         logits = self.fc(self.dropout(h))

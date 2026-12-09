@@ -82,11 +82,15 @@ def main(argv=None):
     p.add_argument('--weight-decay', type=float, default=0.0001)
     p.add_argument('--patience', type=int, default=0, help='early stopping; 0 disables it')
     p.add_argument('--model', choices=('baseline', 'uniform', 'attention'), default='baseline')
+    p.add_argument('--attention-gate', action='store_true',
+                   help='learn a per-channel gate over the attended image context')
     p.add_argument('--seed', type=int, default=42)
     p.add_argument('--fixed-caption', action='store_true', help='only for overfit/smoke checks')
     p.add_argument('--isolated-data-rng', action='store_true', help='isolate data randomness from model initialization')
     args = p.parse_args(argv)
     isolated = args.isolated_data_rng or args.model != 'baseline'
+    if args.attention_gate and args.model != 'attention':
+        p.error('--attention-gate requires --model attention')
     if args.model != 'baseline' and args.output == Path('outputs/experiment_b'):
         p.error('Specify a separate --output for a new model')
     if args.patience < 0:
@@ -114,6 +118,8 @@ def main(argv=None):
         config.update(model=args.model, embed_dim=256, hidden_dim=512, dropout=0.3,
                       attention_dim=512, random_caption=not args.fixed_caption,
                       transform='resize224_imagenet_no_flip', isolated_data_rng=isolated)
+    if args.attention_gate:
+        config['attention_gate'] = True
     if args.patience:
         config['patience'] = args.patience
     manifest = {'train': [r['filename'] for r in train],

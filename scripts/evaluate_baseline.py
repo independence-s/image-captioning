@@ -106,6 +106,7 @@ def main():
     scores = score_predictions(predictions)
     report = {'metrics': scores, 'images': len(predictions), 'split': 'val',
               'model': model_name,
+              'attention_gate': checkpoint.get('config', {}).get('attention_gate', False),
               'checkpoint': str(args.checkpoint.resolve()), 'epoch': checkpoint['epoch'],
               'checkpoint_sha256': hashlib.sha256(args.checkpoint.read_bytes()).hexdigest(),
               'annotation_sha256': digest, 'device': args.device,
