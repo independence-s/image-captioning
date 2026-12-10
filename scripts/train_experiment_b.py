@@ -82,7 +82,7 @@ def main(argv=None):
     p.add_argument('--weight-decay', type=float, default=0.0001)
     p.add_argument('--patience', type=int, default=0, help='early stopping; 0 disables it')
     p.add_argument('--model', choices=('baseline', 'uniform', 'attention'), default='baseline')
-    p.add_argument('--encoder', choices=('resnet50', 'clip_rn50'), default='resnet50',
+    p.add_argument('--encoder', choices=('resnet50', 'clip_rn50', 'siglip_b16'), default='resnet50',
                    help='frozen visual backbone for the spatial attention model')
     p.add_argument('--attention-gate', action='store_true',
                    help='learn a per-channel gate over the attended image context')
@@ -93,8 +93,8 @@ def main(argv=None):
     isolated = args.isolated_data_rng or args.model != 'baseline'
     if args.attention_gate and args.model != 'attention':
         p.error('--attention-gate requires --model attention')
-    if args.encoder == 'clip_rn50' and (args.model != 'attention' or args.attention_gate):
-        p.error('--encoder clip_rn50 requires --model attention without --attention-gate')
+    if args.encoder != 'resnet50' and (args.model != 'attention' or args.attention_gate):
+        p.error(f'--encoder {args.encoder} requires --model attention without --attention-gate')
     if args.model != 'baseline' and args.output == Path('outputs/experiment_b'):
         p.error('Specify a separate --output for a new model')
     if args.patience < 0:
@@ -124,6 +124,8 @@ def main(argv=None):
                       transform='resize224_imagenet_no_flip', isolated_data_rng=isolated)
     if args.encoder == 'clip_rn50':
         config.update(encoder=args.encoder, transform='resize224_clip_no_flip')
+    elif args.encoder == 'siglip_b16':
+        config.update(encoder=args.encoder, transform='resize224_siglip_no_flip')
     if args.attention_gate:
         config['attention_gate'] = True
     if args.patience:

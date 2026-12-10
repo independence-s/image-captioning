@@ -1,0 +1,54 @@
+"""Frozen SigLIP ViT-B/16 patch encoder with a fixed spatial adapter."""
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+
+SIGLIP_WEIGHT_REPO = 'timm/vit_base_patch16_siglip_224.v2_webli'
+SIGLIP_WEIGHT_REVISION = '4c3661e5ac879a276ddc5ddc6d3f0ecc78fd5d82'
+SIGLIP_WEIGHT_FILENAME = 'model.safetensors'
+
+
+def _load_siglip_visual(pretrained):
+    try:
+        import timm
+    except ModuleNotFoundError as error:
+        if error.name != 'timm':
+            raise
+        raise ImportError('Install requirements-clip.txt to use the SigLIP encoder') from error
+
+    backbone = timm.create_model('vit_base_patch16_siglip_224', pretrained=False, num_classes=0)
+    if pretrained:
+        from huggingface_hub import hf_hub_download
+        from safetensors.torch import load_file
+
+        weights = hf_hub_download(SIGLIP_WEIGHT_REPO, SIGLIP_WEIGHT_FILENAME,
+                                  revision=SIGLIP_WEIGHT_REVISION)
+        backbone.load_state_dict(load_file(weights, device='cpu'), strict=True)
+    return backbone
+
+
+class SpatialSigLIPB16Encoder(nn.Module):
+    """Adapt 14×14×768 patch tokens to the existing 49×2048 decoder input."""
+
+    def __init__(self, pretrained):
+        super().__init__()
+        self.backbone = _load_siglip_visual(pretrained)
+        self.backbone.attn_pool = None  # The captioner uses patch tokens, not the pooled embedding.
+        self.backbone.requires_grad_(False).eval()
+
+    def train(self, mode=True):
+        super().train(mode)
+        self.backbone.eval()
+        return self
+
+    def forward(self, images):
+        with torch.no_grad():
+            tokens = self.backbone.forward_features(images)
+            if tokens.shape[1:] != (196, 768):
+                raise ValueError('SigLIP expected a 14×14 patch grid of width 768')
+            grid = tokens.reshape(tokens.size(0), 14, 14, 768).permute(0, 3, 1, 2)
+            reduced = F.avg_pool2d(grid, kernel_size=2, stride=2).flatten(2).transpose(1, 2)
+            # Match the old decoder width without adding trainable parameters.
+            return F.pad(reduced, (0, 2048 - 768))

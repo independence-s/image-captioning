@@ -11,6 +11,8 @@ def build_transforms(image_size=224, *, encoder='resnet50'):
         # direct resize rather than changing what the encoder can see.
         mean = (0.48145466, 0.4578275, 0.40821073)
         std = (0.26862954, 0.26130258, 0.27577711)
+    elif encoder == 'siglip_b16':
+        mean = std = (0.5, 0.5, 0.5)
     else:
         raise ValueError(f'Unknown image encoder: {encoder}')
     normalize = transforms.Normalize(mean=mean, std=std)
