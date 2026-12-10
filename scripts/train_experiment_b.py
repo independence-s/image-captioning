@@ -16,7 +16,7 @@ import torch
 from torch.utils.data import DataLoader
 from src.data.collate import collate_captions
 from src.data.flickr30k import Flickr30kDataset, load_flickr30k_records
-from src.data.transforms import build_transforms
+from src.data.transforms import build_eval_transform
 from src.data.vocabulary import Vocabulary
 from src.engine.trainer import run_epoch
 from src.models.factory import build_caption_model
@@ -82,6 +82,8 @@ def main(argv=None):
     p.add_argument('--weight-decay', type=float, default=0.0001)
     p.add_argument('--patience', type=int, default=0, help='early stopping; 0 disables it')
     p.add_argument('--model', choices=('baseline', 'uniform', 'attention'), default='baseline')
+    p.add_argument('--encoder', choices=('resnet50', 'clip_rn50'), default='resnet50',
+                   help='frozen visual backbone for the spatial attention model')
     p.add_argument('--attention-gate', action='store_true',
                    help='learn a per-channel gate over the attended image context')
     p.add_argument('--seed', type=int, default=42)
@@ -91,6 +93,8 @@ def main(argv=None):
     isolated = args.isolated_data_rng or args.model != 'baseline'
     if args.attention_gate and args.model != 'attention':
         p.error('--attention-gate requires --model attention')
+    if args.encoder == 'clip_rn50' and (args.model != 'attention' or args.attention_gate):
+        p.error('--encoder clip_rn50 requires --model attention without --attention-gate')
     if args.model != 'baseline' and args.output == Path('outputs/experiment_b'):
         p.error('Specify a separate --output for a new model')
     if args.patience < 0:
@@ -118,6 +122,8 @@ def main(argv=None):
         config.update(model=args.model, embed_dim=256, hidden_dim=512, dropout=0.3,
                       attention_dim=512, random_caption=not args.fixed_caption,
                       transform='resize224_imagenet_no_flip', isolated_data_rng=isolated)
+    if args.encoder == 'clip_rn50':
+        config.update(encoder=args.encoder, transform='resize224_clip_no_flip')
     if args.attention_gate:
         config['attention_gate'] = True
     if args.patience:
@@ -145,7 +151,7 @@ def main(argv=None):
         atomic_json(out / 'config.json', config)
         atomic_json(out / 'manifest.json', manifest)
         state = None
-    _, eval_transform = build_transforms(224)
+    eval_transform = build_eval_transform(config)
     image_dir = args.data / 'flickr30k-images'
     caption_rng = random.Random(args.seed) if isolated else None
     data_generator = torch.Generator().manual_seed(args.seed) if isolated else None
@@ -158,7 +164,8 @@ def main(argv=None):
                               pin_memory=True, collate_fn=collate, generator=data_generator)
     val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, num_workers=0, pin_memory=True, collate_fn=collate)
     device = torch.device('cuda')
-    model = build_caption_model(len(vocab), vocab.pad_idx, config, pretrained=True).to(device)
+    load_pretrained = state is None or args.encoder == 'resnet50'
+    model = build_caption_model(len(vocab), vocab.pad_idx, config, pretrained=load_pretrained).to(device)
     parameter_counts = {'total': sum(p.numel() for p in model.parameters()),
                         'trainable': sum(p.numel() for p in model.parameters() if p.requires_grad)}
     atomic_json(out / 'parameters.json', parameter_counts)

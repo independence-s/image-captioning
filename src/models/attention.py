@@ -86,6 +86,7 @@ class ContextCaptionModel(nn.Module):
         attention_dim=512,
         mode="attention",
         attention_gate=False,
+        encoder_name='resnet50',
     ):
         super().__init__()
 
@@ -101,10 +102,24 @@ class ContextCaptionModel(nn.Module):
         self.pad_idx = pad_idx
         self.hidden_dim = hidden_dim
 
-        self.encoder = SpatialResNet50Encoder(
-            pretrained=pretrained,
-            freeze=freeze_encoder,
-        )
+        if encoder_name == 'resnet50':
+            self.encoder = SpatialResNet50Encoder(
+                pretrained=pretrained, freeze=freeze_encoder,
+            )
+        elif encoder_name == 'clip_rn50':
+            if mode != 'attention' or not freeze_encoder or attention_gate:
+                raise ValueError('CLIP RN50 requires frozen attention mode without a gate')
+            from .clip_encoder import SpatialCLIPRN50Encoder
+
+            # Consume exactly the historical ResNet50 initialization draws,
+            # without retaining its weights, then isolate CLIP construction.
+            # This keeps the shared decoder initialized identically for a
+            # matched seed, including RNG effects of the upstream factory.
+            SpatialResNet50Encoder(pretrained=False)
+            with torch.random.fork_rng(devices=[]):
+                self.encoder = SpatialCLIPRN50Encoder(pretrained=pretrained)
+        else:
+            raise ValueError(f'Unknown spatial encoder: {encoder_name}')
 
         self.embedding = nn.Embedding(
             num_embeddings=vocab_size,

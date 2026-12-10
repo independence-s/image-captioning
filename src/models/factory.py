@@ -6,6 +6,9 @@ from .baseline import CNNLSTMBaseline
 def build_caption_model(vocab_size, pad_idx, config=None, *, pretrained=None):
     config = config or {}
     name = config.get('model', 'baseline')
+    encoder_name = config.get('encoder', 'resnet50')
+    if encoder_name != 'resnet50' and name != 'attention':
+        raise ValueError('Non-default encoders are supported only for attention models')
     attention_gate = config.get('attention_gate', False)
     if attention_gate and name != 'attention':
         raise ValueError('Attention gate requires the attention model')
@@ -21,6 +24,6 @@ def build_caption_model(vocab_size, pad_idx, config=None, *, pretrained=None):
         from .attention import ContextCaptionModel
         return ContextCaptionModel(
             **kwargs, mode=name, attention_dim=config.get('attention_dim', 512),
-            attention_gate=attention_gate,
+            attention_gate=attention_gate, encoder_name=encoder_name,
         )
     raise ValueError(f'Unknown caption model: {name}')

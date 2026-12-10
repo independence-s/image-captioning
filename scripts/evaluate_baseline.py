@@ -17,7 +17,7 @@ from pycocoevalcap.bleu.bleu import Bleu
 from pycocoevalcap.cider.cider import Cider
 
 from src.data.flickr30k import Flickr30kDataset, load_flickr30k_records
-from src.data.transforms import build_transforms
+from src.data.transforms import build_eval_transform
 from src.data.vocabulary import Vocabulary
 from src.models.factory import build_caption_model
 
@@ -84,7 +84,7 @@ def main():
     model = build_caption_model(len(vocab), vocab.pad_idx, checkpoint.get('config'), pretrained=False).to(args.device)
     model.load_state_dict(checkpoint['model'])
     model.eval()
-    _, transform = build_transforms(224)
+    transform = build_eval_transform(checkpoint['config'])
     dataset = Flickr30kDataset(records, args.data / 'flickr30k-images', vocab, transform)
     # No caption padding needed: inference uses images only.
     def collate_images(batch):
@@ -117,6 +117,8 @@ def main():
                            'implementation': 'pycocoevalcap==' + importlib.metadata.version('pycocoevalcap'),
                            'bleu': 'corpus BLEU-1..4, raw 0..1 (not multiplied by 100)',
                            'cider': 'Cider(n=4,sigma=6); native scale (implementation includes factor 10), not multiplied by 100; DF from validation references'}}
+    if 'encoder' in checkpoint['config']:
+        report['encoder'] = checkpoint['config']['encoder']
     if decoding:
         report['protocol']['beam_score'] = 'sum of log_softmax token scores, no length normalization'
     args.output.mkdir(parents=True, exist_ok=False)

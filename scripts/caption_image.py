@@ -10,7 +10,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from src.data.transforms import build_transforms
+from src.data.transforms import build_eval_transform
 from src.data.vocabulary import Vocabulary
 from src.models.factory import build_caption_model
 
@@ -26,11 +26,10 @@ def main():
     if args.beam_size < 1:
         parser.error('beam-size must be positive')
 
-    _, transform = build_transforms(224)
+    state = torch.load(args.checkpoint, map_location='cpu', weights_only=True)
+    transform = build_eval_transform(state['config'])
     with Image.open(args.image) as image:
         pixels = transform(image.convert('RGB')).unsqueeze(0)
-
-    state = torch.load(args.checkpoint, map_location='cpu', weights_only=True)
     if args.beam_size > 1 and state['config'].get('model', 'baseline') not in ('uniform', 'attention'):
         parser.error('Beam search requires a uniform or attention checkpoint')
     vocab = Vocabulary(state['vocab'][4:])
