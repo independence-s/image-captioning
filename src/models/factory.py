@@ -7,6 +7,7 @@ def build_caption_model(vocab_size, pad_idx, config=None, *, pretrained=None):
     config = config or {}
     name = config.get('model', 'baseline')
     encoder_name = config.get('encoder', 'resnet50')
+    grid_size = config.get('siglip_grid_size', 7)
     if encoder_name != 'resnet50' and name != 'attention':
         raise ValueError('Non-default encoders are supported only for attention models')
     attention_gate = config.get('attention_gate', False)
@@ -19,11 +20,14 @@ def build_caption_model(vocab_size, pad_idx, config=None, *, pretrained=None):
                   dropout=config.get('dropout', 0.3), pretrained=pretrained,
                   freeze_encoder=config.get('freeze_encoder', True))
     if name == 'baseline':
+        if grid_size != 7:
+            raise ValueError('A non-default SigLIP grid requires the SigLIP encoder')
         return CNNLSTMBaseline(**kwargs)
     if name in ('uniform', 'attention'):
         from .attention import ContextCaptionModel
         return ContextCaptionModel(
             **kwargs, mode=name, attention_dim=config.get('attention_dim', 512),
             attention_gate=attention_gate, encoder_name=encoder_name,
+            siglip_grid_size=grid_size,
         )
     raise ValueError(f'Unknown caption model: {name}')

@@ -84,6 +84,8 @@ def main(argv=None):
     p.add_argument('--model', choices=('baseline', 'uniform', 'attention'), default='baseline')
     p.add_argument('--encoder', choices=('resnet50', 'clip_rn50', 'siglip_b16'), default='resnet50',
                    help='frozen visual backbone for the spatial attention model')
+    p.add_argument('--siglip-grid-size', type=int, choices=(7, 14),
+                   help='SigLIP grid side length (default 7; 14 preserves all patches)')
     p.add_argument('--attention-gate', action='store_true',
                    help='learn a per-channel gate over the attended image context')
     p.add_argument('--seed', type=int, default=42)
@@ -95,6 +97,8 @@ def main(argv=None):
         p.error('--attention-gate requires --model attention')
     if args.encoder != 'resnet50' and (args.model != 'attention' or args.attention_gate):
         p.error(f'--encoder {args.encoder} requires --model attention without --attention-gate')
+    if args.siglip_grid_size is not None and args.encoder != 'siglip_b16':
+        p.error('--siglip-grid-size requires --encoder siglip_b16')
     if args.model != 'baseline' and args.output == Path('outputs/experiment_b'):
         p.error('Specify a separate --output for a new model')
     if args.patience < 0:
@@ -126,6 +130,8 @@ def main(argv=None):
         config.update(encoder=args.encoder, transform='resize224_clip_no_flip')
     elif args.encoder == 'siglip_b16':
         config.update(encoder=args.encoder, transform='resize224_siglip_no_flip')
+        if args.siglip_grid_size == 14:
+            config['siglip_grid_size'] = 14
     if args.attention_gate:
         config['attention_gate'] = True
     if args.patience:

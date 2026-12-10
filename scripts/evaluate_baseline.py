@@ -119,6 +119,8 @@ def main():
                            'cider': 'Cider(n=4,sigma=6); native scale (implementation includes factor 10), not multiplied by 100; DF from validation references'}}
     if 'encoder' in checkpoint['config']:
         report['encoder'] = checkpoint['config']['encoder']
+    if 'siglip_grid_size' in checkpoint['config']:
+        report['siglip_grid_size'] = checkpoint['config']['siglip_grid_size']
     if decoding:
         report['protocol']['beam_score'] = 'sum of log_softmax token scores, no length normalization'
     args.output.mkdir(parents=True, exist_ok=False)

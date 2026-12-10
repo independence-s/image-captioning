@@ -30,10 +30,13 @@ def _load_siglip_visual(pretrained):
 
 
 class SpatialSigLIPB16Encoder(nn.Module):
-    """Adapt 14×14×768 patch tokens to the existing 49×2048 decoder input."""
+    """Return ordered 7×7 or 14×14 patch positions at the existing decoder width."""
 
-    def __init__(self, pretrained):
+    def __init__(self, pretrained, grid_size=7):
         super().__init__()
+        if grid_size not in (7, 14):
+            raise ValueError('SigLIP grid size must be 7 or 14')
+        self.grid_size = grid_size
         self.backbone = _load_siglip_visual(pretrained)
         self.backbone.attn_pool = None  # The captioner uses patch tokens, not the pooled embedding.
         self.backbone.requires_grad_(False).eval()
@@ -48,7 +51,8 @@ class SpatialSigLIPB16Encoder(nn.Module):
             tokens = self.backbone.forward_features(images)
             if tokens.shape[1:] != (196, 768):
                 raise ValueError('SigLIP expected a 14×14 patch grid of width 768')
-            grid = tokens.reshape(tokens.size(0), 14, 14, 768).permute(0, 3, 1, 2)
-            reduced = F.avg_pool2d(grid, kernel_size=2, stride=2).flatten(2).transpose(1, 2)
+            if self.grid_size == 7:
+                grid = tokens.reshape(tokens.size(0), 14, 14, 768).permute(0, 3, 1, 2)
+                tokens = F.avg_pool2d(grid, kernel_size=2, stride=2).flatten(2).transpose(1, 2)
             # Match the old decoder width without adding trainable parameters.
-            return F.pad(reduced, (0, 2048 - 768))
+            return F.pad(tokens, (0, 2048 - 768))
