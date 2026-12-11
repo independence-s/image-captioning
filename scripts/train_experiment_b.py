@@ -126,6 +126,39 @@ def load_init_checkpoint(path, expected_sha256):
     return torch.load(path, map_location='cpu', weights_only=True)
 
 
+def load_frozen_extension(source, expected_sha256, config, manifest, vocab):
+    """Fork the completed 3-epoch frozen run, changing only the stopping budget."""
+    source = Path(source)
+    state = load_init_checkpoint(source / 'latest.pt', expected_sha256)
+    old_config = state.get('config', {})
+    old_history = state.get('history', [])
+    if (old_config.get('epochs') != 3 or old_config.get('patience', 0) != 0
+            or state.get('epoch') != 3
+            or [row['epoch'] for row in old_history] != [1, 2, 3]):
+        raise ValueError('Extension requires the completed 3-epoch continuation')
+    if (old_config.get('attention_gate', False) or old_config.get('siglip_train_last_block', False)
+            or old_config.get('init_checkpoint_epoch') != 14 or not old_config.get('init_checkpoint_sha256')
+            or not old_config.get('init_checkpoint')):
+        raise ValueError('Extension requires the frozen, Gate-off epoch-14 warm start')
+    for name, content in (('config', old_config), ('manifest', manifest), ('history', old_history)):
+        if json.loads((source / f'{name}.json').read_text()) != content:
+            raise ValueError(f'Extension source {name} disagrees with checkpoint or run')
+    if state.get('manifest') != manifest or state.get('vocab') != vocab.itos:
+        raise ValueError('Extension source dataset manifest or vocabulary differs')
+    if not all(math.isfinite(r['val_loss']) for r in old_history):
+        raise ValueError('Extension source validation loss is not finite')
+    best = min(old_history, key=lambda row: row['val_loss'])
+    if best['epoch'] != 3 or best['val_loss'] != state.get('best_val'):
+        raise ValueError('Extension expects the third epoch to be the verified best')
+    if not {'model', 'optimizer', 'rng', 'data_rng'}.issubset(state):
+        raise ValueError('Extension source lacks model, optimizer or RNG state')
+    for key in ('init_checkpoint', 'init_checkpoint_sha256', 'init_checkpoint_epoch'):
+        config[key] = old_config[key]
+    if config != {**old_config, 'epochs': 20, 'patience': 4}:
+        raise ValueError('Extension may change only epochs to 20 and patience to 4')
+    return {**state, 'config': config}
+
+
 def build_param_groups(model, lr, encoder_lr=None):
     """Give only the final SigLIP block the encoder LR; default is unchanged."""
     trainable = [p for p in model.parameters() if p.requires_grad]
@@ -156,6 +189,9 @@ def main(argv=None):
                    help='strict P1 warm start; loads model only, never optimizer/epoch/history')
     p.add_argument('--init-checkpoint-sha256',
                    help='pinned SHA256 of --init-checkpoint')
+    p.add_argument('--extend-from', type=Path,
+                   help='fork the completed 3-epoch frozen SigLIP run into a new output directory')
+    p.add_argument('--extend-from-sha256', help='pinned SHA256 of the extension source latest.pt')
     p.add_argument('--siglip-train-last-block', action='store_true',
                    help='unfreeze only the final native-14x14 SigLIP ViT block')
     p.add_argument('--encoder-lr', type=float,
@@ -190,6 +226,14 @@ def main(argv=None):
         p.error('--siglip-grid-size requires --encoder siglip_b16')
     if args.init_checkpoint and args.resume:
         p.error('--init-checkpoint cannot be combined with --resume')
+    if bool(args.extend_from) != bool(args.extend_from_sha256):
+        p.error('--extend-from and --extend-from-sha256 must be provided together')
+    if args.extend_from and (args.resume or args.init_checkpoint or args.output.resolve() == args.extend_from.resolve()):
+        p.error('--extend-from needs a separate output and cannot be combined with --resume or --init-checkpoint')
+    if args.extend_from and (args.encoder != 'siglip_b16' or args.siglip_grid_size != 14
+                             or args.attention_gate or args.siglip_train_last_block
+                             or args.epochs != 20 or args.patience != 4):
+        p.error('--extend-from requires frozen 14x14 SigLIP, Gate off, 20 epochs and patience 4')
     if args.init_checkpoint_sha256 and not args.init_checkpoint:
         p.error('--init-checkpoint-sha256 requires --init-checkpoint')
     if args.init_checkpoint and not args.init_checkpoint_sha256:
@@ -276,10 +320,17 @@ def main(argv=None):
         if json.loads((out / 'config.json').read_text()) != config or json.loads((out / 'manifest.json').read_text()) != manifest:
             raise ValueError('Experiment metadata does not match checkpoint')
     else:
+        state = (load_frozen_extension(args.extend_from, args.extend_from_sha256, config, manifest, vocab)
+                 if args.extend_from else None)
         out.mkdir(parents=True, exist_ok=False)
         atomic_json(out / 'config.json', config)
         atomic_json(out / 'manifest.json', manifest)
-        state = None
+        if args.extend_from:
+            atomic_json(out / 'extension_source.json', {
+                'checkpoint': str((args.extend_from / 'latest.pt').resolve()),
+                'checkpoint_sha256': args.extend_from_sha256.lower(), 'epoch': state['epoch'],
+                'restored': ['model', 'optimizer', 'history', 'rng', 'data_rng'],
+            })
     eval_transform = build_eval_transform(config)
     image_dir = args.data / 'flickr30k-images'
     caption_rng = random.Random(args.seed) if isolated else None
