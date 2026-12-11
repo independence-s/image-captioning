@@ -110,8 +110,10 @@ class ContextCaptionModel(nn.Module):
                 pretrained=pretrained, freeze=freeze_encoder,
             )
         elif encoder_name in ('clip_rn50', 'siglip_b16'):
-            if mode != 'attention' or not freeze_encoder or attention_gate:
-                raise ValueError(f'{encoder_name} requires frozen attention mode without a gate')
+            if mode != 'attention' or not freeze_encoder:
+                raise ValueError(f'{encoder_name} requires frozen attention mode')
+            if attention_gate and not (encoder_name == 'siglip_b16' and siglip_grid_size == 14):
+                raise ValueError('A non-ResNet attention gate requires the native 14×14 SigLIP grid')
             # Keep the shared decoder initialized identically to ResNet50
             # for a matched seed, regardless of the spatial encoder's RNG.
             SpatialResNet50Encoder(pretrained=False)

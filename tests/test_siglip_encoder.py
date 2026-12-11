@@ -86,12 +86,33 @@ def test_siglip_normalization():
     torch.testing.assert_close(pixels[:, 0, 0], torch.tensor([1., -1., -1.]))
 
 
-@pytest.mark.parametrize('args', [[], ['--model', 'attention', '--attention-gate']])
-def test_siglip_cli_rejects_unmatched_model_options(args, capsys):
+@pytest.mark.parametrize(('args', 'message'), [
+    ([], 'requires --model attention'),
+    (['--model', 'attention', '--attention-gate'], 'requires --siglip-grid-size 14'),
+])
+def test_siglip_cli_rejects_unmatched_model_options(args, message, capsys):
     with pytest.raises(SystemExit) as error:
         training_main(['--encoder', 'siglip_b16', *args])
     assert error.value.code == 2
-    assert 'requires --model attention without --attention-gate' in capsys.readouterr().err
+    assert message in capsys.readouterr().err
+
+
+def test_native_grid_gate_changes_no_shared_weights(fake_siglip):
+    cfg = {'model': 'attention', 'encoder': 'siglip_b16', 'siglip_grid_size': 14,
+           'hidden_dim': 12, 'embed_dim': 16, 'attention_dim': 8}
+    torch.manual_seed(42)
+    off = build_caption_model(10, 0, cfg, pretrained=False)
+    torch.manual_seed(42)
+    on = build_caption_model(10, 0, {**cfg, 'attention_gate': True}, pretrained=False)
+    for name, tensor in off.state_dict().items():
+        torch.testing.assert_close(on.state_dict()[name], tensor, rtol=0, atol=0)
+    p = on.attention_gate
+    assert p is not None
+    logits, weights = on(torch.zeros(1, 3, 224, 224), torch.tensor([[1, 4, 2]]), return_attention=True)
+    assert weights.shape == (1, 2, 196)
+    logits.square().mean().backward()
+    assert p.weight.grad is not None and p.weight.grad.count_nonzero() > 0
+    assert all(x.grad is None and not x.requires_grad for x in on.encoder.parameters())
 
 
 def test_native_grid_cli_rejects_other_encoders(capsys):

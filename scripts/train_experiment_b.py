@@ -95,8 +95,12 @@ def main(argv=None):
     isolated = args.isolated_data_rng or args.model != 'baseline'
     if args.attention_gate and args.model != 'attention':
         p.error('--attention-gate requires --model attention')
-    if args.encoder != 'resnet50' and (args.model != 'attention' or args.attention_gate):
-        p.error(f'--encoder {args.encoder} requires --model attention without --attention-gate')
+    if args.encoder == 'clip_rn50' and (args.model != 'attention' or args.attention_gate):
+        p.error('--encoder clip_rn50 requires --model attention without --attention-gate')
+    if args.encoder == 'siglip_b16' and args.model != 'attention':
+        p.error('--encoder siglip_b16 requires --model attention')
+    if args.attention_gate and args.encoder == 'siglip_b16' and args.siglip_grid_size != 14:
+        p.error('SigLIP --attention-gate requires --siglip-grid-size 14')
     if args.siglip_grid_size is not None and args.encoder != 'siglip_b16':
         p.error('--siglip-grid-size requires --encoder siglip_b16')
     if args.model != 'baseline' and args.output == Path('outputs/experiment_b'):
