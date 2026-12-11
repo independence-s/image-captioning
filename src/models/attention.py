@@ -88,6 +88,7 @@ class ContextCaptionModel(nn.Module):
         attention_gate=False,
         encoder_name='resnet50',
         siglip_grid_size=7,
+        siglip_train_last_block=False,
     ):
         super().__init__()
 
@@ -99,6 +100,8 @@ class ContextCaptionModel(nn.Module):
             raise ValueError("Attention gate requires attention mode")
         if siglip_grid_size != 7 and encoder_name != 'siglip_b16':
             raise ValueError('A non-default SigLIP grid requires the SigLIP encoder')
+        if siglip_train_last_block and (encoder_name != 'siglip_b16' or siglip_grid_size != 14):
+            raise ValueError('A trainable final block requires the native 14×14 SigLIP encoder')
 
         self.mode = mode
         self.vocab_size = vocab_size
@@ -125,6 +128,7 @@ class ContextCaptionModel(nn.Module):
                     from .siglip_encoder import SpatialSigLIPB16Encoder
                     self.encoder = SpatialSigLIPB16Encoder(
                         pretrained=pretrained, grid_size=siglip_grid_size,
+                        train_last_block=siglip_train_last_block,
                     )
         else:
             raise ValueError(f'Unknown spatial encoder: {encoder_name}')

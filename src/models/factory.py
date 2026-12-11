@@ -13,6 +13,9 @@ def build_caption_model(vocab_size, pad_idx, config=None, *, pretrained=None):
     attention_gate = config.get('attention_gate', False)
     if attention_gate and name != 'attention':
         raise ValueError('Attention gate requires the attention model')
+    train_last_block = config.get('siglip_train_last_block', False)
+    if train_last_block and (name != 'attention' or encoder_name != 'siglip_b16' or grid_size != 14):
+        raise ValueError('A trainable final block requires the native 14×14 SigLIP attention model')
     if pretrained is None:
         pretrained = config.get('pretrained', False)
     kwargs = dict(vocab_size=vocab_size, pad_idx=pad_idx,
@@ -28,6 +31,6 @@ def build_caption_model(vocab_size, pad_idx, config=None, *, pretrained=None):
         return ContextCaptionModel(
             **kwargs, mode=name, attention_dim=config.get('attention_dim', 512),
             attention_gate=attention_gate, encoder_name=encoder_name,
-            siglip_grid_size=grid_size,
+            siglip_grid_size=grid_size, siglip_train_last_block=train_last_block,
         )
     raise ValueError(f'Unknown caption model: {name}')

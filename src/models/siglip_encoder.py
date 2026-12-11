@@ -30,24 +30,42 @@ def _load_siglip_visual(pretrained):
 
 
 class SpatialSigLIPB16Encoder(nn.Module):
-    """Return ordered 7×7 or 14×14 patch positions at the existing decoder width."""
+    """Return ordered 7×7 or 14×14 patch positions at the existing decoder width.
 
-    def __init__(self, pretrained, grid_size=7):
+    ``train_last_block`` is the narrow P2 treatment: exactly the final ViT
+    block (``backbone.blocks[-1]``) is trainable.  The final norm, patch
+    embedding, positional embedding and all earlier blocks stay frozen.  The
+    default (``False``) reproduces the fully frozen encoder of P1.
+    """
+
+    def __init__(self, pretrained, grid_size=7, train_last_block=False):
         super().__init__()
         if grid_size not in (7, 14):
             raise ValueError('SigLIP grid size must be 7 or 14')
+        if train_last_block and grid_size != 14:
+            raise ValueError('A trainable final SigLIP block requires the native 14x14 grid')
         self.grid_size = grid_size
+        self.train_last_block = train_last_block
         self.backbone = _load_siglip_visual(pretrained)
         self.backbone.attn_pool = None  # The captioner uses patch tokens, not the pooled embedding.
         self.backbone.requires_grad_(False).eval()
+        if train_last_block:
+            # Deliberately exclude backbone.norm: the treatment changes one block.
+            self.backbone.blocks[-1].requires_grad_(True)
 
     def train(self, mode=True):
+        # Keep the whole backbone in eval mode in both arms.  This preserves
+        # the frozen baseline's LayerNorm/drop-path behaviour and removes
+        # dropout as a confound while the last block still receives gradients.
         super().train(mode)
         self.backbone.eval()
         return self
 
     def forward(self, images):
-        with torch.no_grad():
+        # Avoid building a graph for the frozen arm, but do not override an
+        # outer inference/no-grad context (evaluation must stay graph-free).
+        use_grad = self.train_last_block and self.training and torch.is_grad_enabled()
+        with torch.set_grad_enabled(use_grad):
             tokens = self.backbone.forward_features(images)
             if tokens.shape[1:] != (196, 768):
                 raise ValueError('SigLIP expected a 14×14 patch grid of width 768')
