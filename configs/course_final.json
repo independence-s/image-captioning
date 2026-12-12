@@ -1,0 +1,77 @@
+{
+  "name": "flickr30k-siglip-grid14-frozen-warmstart3",
+  "data": {
+    "annotation": "data/flickr30k/dataset_flickr30k.json",
+    "annotation_sha256": "db779ee2c5df40c25ff0eebeca464f6124b620cc4a9398650aea71fd1b53d4af",
+    "images": {"train": 29000, "validation": 1014, "test": 1000},
+    "references_per_image": 5,
+    "vocab_size": 7399,
+    "vocab_min_freq": 5,
+    "training_caption": "random single reference per image",
+    "isolated_data_rng": true
+  },
+  "model": {
+    "decoder": "attention",
+    "encoder": "siglip_b16",
+    "siglip_grid_size": 14,
+    "image_size": 224,
+    "transform": "resize224_siglip_no_flip",
+    "freeze_encoder": true,
+    "attention_gate": false,
+    "embedding_dim": 256,
+    "hidden_dim": 512,
+    "attention_dim": 512,
+    "dropout": 0.3,
+    "trainable_parameters": 14870503
+  },
+  "pretrained_encoder": {
+    "implementation": "timm==1.0.19",
+    "weights_repo": "timm/vit_base_patch16_siglip_224.v2_webli",
+    "revision": "4c3661e5ac879a276ddc5ddc6d3f0ecc78fd5d82",
+    "file": "model.safetensors",
+    "sha256": "9106b0d8d9d02ea90fc3571fffd1557cf444736f695ee40b1e57c856bc3d9494"
+  },
+  "training": {
+    "seed": 42,
+    "batch_size": 16,
+    "workers": 0,
+    "optimizer": "AdamW",
+    "weight_decay": 0.0001,
+    "initial": {
+      "code_commit": "de5c2fb402e7b44909756519052827508c149ec1",
+      "lr": 0.001,
+      "max_epochs": 20,
+      "patience": 4,
+      "completed_epochs": 18,
+      "best_epoch": 14
+    },
+    "continuation": {
+      "code_commit": "cdc4aa0fb6bba6d81567016a4908f2c68e7a671b",
+      "initialize_model_from_best_epoch": 14,
+      "reset_optimizer": true,
+      "lr": 0.0001,
+      "epochs": 3,
+      "best_epoch": 3
+    }
+  },
+  "decoding": {
+    "beam_size": 3,
+    "max_len": 50,
+    "score": "sum of token log probabilities, no length normalization"
+  },
+  "checkpoints": {
+    "course_demo": {
+      "path": "outputs/siglip_grid14_followup/lastblock_prep/frozen/best.pt",
+      "sha256": "a1f28f0f91f462dbc0698c5d728cae065da30a4d62e0eac6426b44b85c3b4735",
+      "reported_split": "val",
+      "evaluated_images": 1014,
+      "test_not_run": true
+    },
+    "formal_test_model": {
+      "path": "outputs/siglip_b16_grid14_full_seed42/siglip_b16/best.pt",
+      "sha256": "05b1b0ec274ed22c2ffa7428848c8defe0c5c0d7a6909e872ce67e5daae5ec57",
+      "reported_split": "test",
+      "evaluated_images": 1000
+    }
+  }
+}
