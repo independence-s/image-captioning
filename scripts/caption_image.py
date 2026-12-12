@@ -18,8 +18,8 @@ from src.models.factory import build_caption_model
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('image', type=Path)
-    parser.add_argument('--checkpoint', type=Path,
-                        default=ROOT / 'outputs/context_attention_full/best.pt')
+    parser.add_argument('--checkpoint', type=Path, required=True,
+                        help='Path to the trained checkpoint (e.g. best.pt)')
     parser.add_argument('--beam-size', type=int, default=1,
                         help='Decoding width: 1 = greedy (default), 3 for the uniform/attention comparison')
     args = parser.parse_args()

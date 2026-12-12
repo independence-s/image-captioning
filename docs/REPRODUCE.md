@@ -48,6 +48,8 @@ uv run --locked --project repro python scripts/reproduce_course.py full --output
 
 输出目录必须是新的。`initial/` 和 `demo/` 保存两阶段配置、训练历史与权重；`validation_beam3/` 保存分数和逐图预测；根目录保存阶段日志与预检结果。`smoke` 只验证流程，不应和全量分数比较。预检会检查测试集文件存在，但训练和推理不会打开测试图进行评分。
 
+单图演示必须用 `--checkpoint` 指定权重，例如本次全量复现的 `demo/best.pt`：
+
 ```bash
 uv run --locked --project repro python scripts/caption_image.py path/to/image.jpg \
   --checkpoint outputs/course_reproduction/demo/best.pt --beam-size 3

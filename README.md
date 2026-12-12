@@ -56,7 +56,7 @@ data/flickr30k/
     └── *.jpg
 ```
 
-使用 **29,000 张训练图、1,014 张验证图、1,000 张测试图**，三个划分的图片互不重叠。词表仅从训练集文本建立；验证集用于早停和选 checkpoint；测试集只在模型与解码设置锁定后单独评估。仓库不包含数据、权重或生成产物。
+使用 **29,000 张训练图、1,014 张验证图、1,000 张测试图**，三个划分的图片互不重叠。词表仅从训练集文本建立；验证集用于早停和选 checkpoint；测试集只在模型与解码设置锁定后单独评估。仓库不包含数据、权重或生成产物。可用 `python scripts/inspect_dataset.py --data data/flickr30k` 查看划分、训练词表和一个训练样例。
 
 ## 快速运行：ResNet50 基线
 
@@ -76,6 +76,7 @@ python scripts/caption_image.py path/to/image.jpg \
   --checkpoint "$RUN/best.pt" --beam-size 3
 ```
 
+- 单图推理必须显式指定 `--checkpoint`，不会默认使用某个历史模型。
 - `--model baseline` 选择全局 CNN–LSTM；`uniform` 用均匀空间权重；`attention` 学习空间加权。`--beam-size 1` 为 Greedy；Beam Search 只支持空间上下文模型（`uniform` / `attention`）。
 - 全量训练可设 `--limit 29000 --epochs 20 --patience 4`。常规训练保持参数和输出路径不变，加 `--resume` 可从 `latest.pt` 恢复；评分使用验证 loss 最低的 `best.pt`。下文从其他运行的 `best.pt` 初始化则使用 `--init-checkpoint`，不能同时使用 `--resume`。
 - `scripts/visualize_attention.py --checkpoint "$RUN/best.pt" --output "$RUN/heatmap"` 为一张验证图输出逐词热力图。热力图是诊断，不是模型判断的因果证明。
@@ -122,5 +123,6 @@ python scripts/caption_image.py path/to/image.jpg \
 | `src/data/` | Flickr30k、词表、图像转换和 batch padding |
 | `src/models/` | 模型、空间注意力、模型工厂 |
 | `src/engine/trainer.py` | 训练和验证循环 |
-| `scripts/` | 实验、评估、单图推理和可视化 |
+| `scripts/` | 数据检查、实验、评估、单图推理和可视化 |
+| `train.py` | 历史 CNN–LSTM 训练入口，用于兼容旧 checkpoint；新实验用 `scripts/train_experiment_b.py` |
 | `tests/` | 数据、训练、解码和评估测试 |

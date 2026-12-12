@@ -1,55 +1,24 @@
 import torch
-import torch.nn as nn
+from torch.nn import functional as F
 
 from src.models.baseline import CNNLSTMBaseline
 
 
-def main():
+def test_baseline_forward_and_backward_with_frozen_encoder():
+    vocab_size, pad_idx = 12, 0
+    model = CNNLSTMBaseline(vocab_size=vocab_size, pad_idx=pad_idx, pretrained=False,
+                            freeze_encoder=True).train()
+    images = torch.randn(2, 3, 64, 64)
+    captions = torch.tensor([[2, 5, 3, pad_idx], [2, 7, 8, 3]])
 
-    vocab_size = 5000
-    pad_idx = 0
-
-    # 创建模型
-    model = CNNLSTMBaseline(
-        vocab_size=vocab_size,
-        pad_idx=pad_idx,
-        pretrained=False
-    )
-
-    # 模拟输入
-    images = torch.randn(
-        2, 3, 224, 224
-    )
-
-    captions = torch.randint(
-        1, vocab_size,
-        (2, 12)
-    )
-
-    # 前向传播
     logits = model(images, captions)
-
-    print("Logits shape:", logits.shape)
-
-    # 目标序列
-    targets = captions[:, 1:]
-
-    criterion = nn.CrossEntropyLoss(
-        ignore_index=pad_idx
-    )
-
-    loss = criterion(
-        logits.reshape(-1, vocab_size),
-        targets.reshape(-1)
-    )
-
-    print("Loss:", loss.item())
-
-    # 反向传播
+    assert logits.shape == (2, 3, vocab_size)
+    loss = F.cross_entropy(logits.reshape(-1, vocab_size), captions[:, 1:].reshape(-1),
+                           ignore_index=pad_idx)
+    assert torch.isfinite(loss)
     loss.backward()
 
-    print("Backward successful!")
-
-
-if __name__ == "__main__":
-    main()
+    grad = model.fc.weight.grad
+    assert grad is not None and torch.isfinite(grad).all() and torch.count_nonzero(grad)
+    assert not model.encoder.backbone.training
+    assert all(not p.requires_grad and p.grad is None for p in model.encoder.parameters())
