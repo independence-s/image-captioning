@@ -22,9 +22,23 @@
 
 **这里的 SigLIP 是公开预训练的视觉 Transformer，不是本项目从零实现或训练的。** 项目里的 Attention + LSTM 解码器负责生成句子。主模型冻结视觉编码器；仅在末块解冻对照中更新其最后一个视觉块。
 
-## 环境与数据
+## 用 uv 复现课设模型
 
-在项目根目录执行。首次安装建议使用 Python 3.12；GPU 训练需要 CUDA 可用，请安装与本机驱动匹配的 PyTorch 和 torchvision。
+从 [`docs/REPRODUCE.md`](docs/REPRODUCE.md) 获取固定版本的 Flickr30k 标注和图片来源、SHA256，以及复现步骤。私有仓库需要读权限。Linux x86_64 / WSL2 上可从根目录执行：
+
+```bash
+uv sync --locked --project repro
+uv run --locked --project repro python scripts/reproduce_course.py check
+uv run --locked --project repro python scripts/reproduce_course.py smoke --output outputs/course_smoke
+# 确认短跑正常后，再显式选择全量复现（不读测试图评分）。
+uv run --locked --project repro python scripts/reproduce_course.py full --output outputs/course_reproduction
+```
+
+无需项目已有权重；训练会下载并校验固定版本的第三方 SigLIP 编码器。`smoke` 仅确认环境、两阶段训练和评估能跑通，不用于重现全量分数。
+
+## 通用环境与数据（不用锁定环境时）
+
+以下是原来的独立安装方式。GPU 训练需要 CUDA 可用，请安装与本机驱动匹配的 PyTorch 和 torchvision；复现课设配置优先用上面的 `uv.lock`。
 
 ```bash
 uv venv --python 3.12
@@ -67,9 +81,9 @@ python scripts/caption_image.py path/to/image.jpg \
 - `scripts/visualize_attention.py --checkpoint "$RUN/best.pt" --output "$RUN/heatmap"` 为一张验证图输出逐词热力图。热力图是诊断，不是模型判断的因果证明。
 - 评估输出在 `metrics.json` 和 `predictions.json`；训练的配置、样本清单和历史在 `config.json`、`manifest.json`、`history.json`。
 
-## 复现课设演示版
+## 手动运行两阶段训练
 
-完整超参数、预训练版本及两份 checkpoint 校验值见 [`configs/course_final.json`](configs/course_final.json)。这是实验记录；下面的 CLI 命令用相同设置启动新运行，生成的 checkpoint 文件哈希不要求与原记录逐字节一致。数据、实验权重和产物均未发布。
+`configs/course_final.json` 记录了超参数、预训练版本及两份 checkpoint 校验值。[复现入口](docs/REPRODUCE.md) 可自动完成下面的阶段。新训练得到的 checkpoint 不要求和原文件的哈希一致。
 
 ```bash
 uv pip install -r requirements-clip.txt
