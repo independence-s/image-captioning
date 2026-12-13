@@ -2,9 +2,27 @@
 
 给定一张图片，生成一句英文描述。这个课设实现了数据加载、CNN–LSTM 基线、空间注意力、训练与断点续跑、Greedy / Beam Search、评价与注意力可视化。除了 BLEU 和 CIDEr，我们还抽查真实图片，判断描述有没有认错主要人物、动作或场景。
 
-课程提交草稿见 [课程报告](docs/COURSE_REPORT.md)。实验细节见 [实验总结](docs/EXPERIMENT_SUMMARY.md) 和 [后续实验](docs/FOLLOWUP_EXPERIMENTS.md)。
+## 从这里开始
 
-## 当前进度
+| 我要做什么 | 看哪里 |
+| --- | --- |
+| 阅读或提交报告 | [课程报告](docs/COURSE_REPORT.md)：包含方法、结果、误差分析和引用；提交前补封面信息 |
+| 现场演示一张图片 | [演示与提交检查清单](docs/DEMO.md)：已有权重就能跑，不用训练或准备整套数据 |
+| 从头复现训练 | [复现指南](docs/REPRODUCE.md) · [固定配置](configs/course_final.json) |
+| 核对消融和选型过程 | [前期实验](docs/EXPERIMENT_SUMMARY.md) · [后续实验](docs/FOLLOWUP_EXPERIMENTS.md) |
+
+## 主结果与演示版
+
+两者都用冻结的公开预训练 SigLIP ViT-B/16（`14×14`）与项目实现的 Attention/LSTM，Gate 关闭。正式测试与演示使用不同的 checkpoint：
+
+| 用途（Beam 3） | 权重 | 划分 | BLEU-4 | CIDEr |
+| --- | --- | --- | ---: | ---: |
+| 正式测试 | 初训第 14 轮（预先锁定） | 测试集 1,000 图 | 0.3104 | 0.7076 |
+| 现场演示 | 从初训第 14 轮开始，低学习率续训解码器 3 轮 | 验证集 1,014 图 | 0.3378 | 0.7607 |
+
+演示版没跑正式测试。与历史 ResNet50 Attention（Gate 关）相比，SigLIP 的正式测试 BLEU-4 从 `0.2167` 提高到 `0.3104`，CIDEr 从 `0.4360` 提高到 `0.7076`。在另取的 100 张验证图上，匿名 AI 单评审中，无明显大错从 `42/100` 增至 `68/100`，但动作和关系仍是主要错因。没有匹配的 `7×7` 全量实验，不能把提升单独归因于更细的网格。SigLIP 是第三方预训练视觉编码器，不是本项目从零训练的。
+
+## 历史实验分支
 
 | 版本 | 状态 |
 | --- | --- |
@@ -13,14 +31,6 @@
 | 本地 `clip-spatial-encoder` / `siglip-spatial-encoder` | CLIP RN50、SigLIP `7×7` 的 5,000 张图 × 5 轮对照已完成 |
 | `siglip-native-grid` | SigLIP 原生 `14×14` 全量训练及 1,000 图正式测试已完成，采用第 14 轮 checkpoint |
 | `course-final`（本分支） | 包含最终复现配置、课程报告及后续验证所用的训练与评估代码 |
-
-**全量验证结果**：与历史 ResNet50 Attention（Gate 关）相比，SigLIP `14×14` 的 Beam 3 BLEU-4 从 `0.2211` 到 `0.3257`，CIDEr 从 `0.4522` 到 `0.7178`。在随机抽取的 100 张验证图上，匿名 A/B 的 AI 单评审中，无明显大错从 `42/100` 增至 `68/100`。该验证对照没有匹配的 `7×7` 全量结果，不能单独归因于网格变细。随后锁定第 14 轮 checkpoint 和 Beam 3，在独立的 1,000 张测试图上得到 BLEU-4 `0.3104`、CIDEr `0.7076`；测试结果不用于调参。
-
-**课设最终模型（演示版）**：SigLIP 原生 `14×14` + Attention/LSTM，关闭 Gate、冻结视觉编码器，从原第 14 轮 checkpoint 继续训练解码器 3 轮。选用 `outputs/siglip_grid14_followup/lastblock_prep/frozen/best.pt`，用 Beam 3 解码。在 1,014 张验证图上，BLEU-4 为 `0.3378`、CIDEr 为 `0.7607`。这份权重未跑正式测试，不沿用上面的测试分数。
-
-**后续结论**：与 BLIP large 的 100 图盲测中，原第 14 轮模型无明显大错为 `67/100` 对 `65/100`，BLIP 更常说对主要动作。开 Gate 与末块解冻均未带来一致收益。
-
-**这里的 SigLIP 是公开预训练的视觉 Transformer，不是本项目从零实现或训练的。** 项目里的 Attention + LSTM 解码器负责生成句子。主模型冻结视觉编码器；仅在末块解冻对照中更新其最后一个视觉块。
 
 ## 用 uv 复现课设模型
 
@@ -58,7 +68,7 @@ data/flickr30k/
 
 使用 **29,000 张训练图、1,014 张验证图、1,000 张测试图**，三个划分的图片互不重叠。词表仅从训练集文本建立；验证集用于早停和选 checkpoint；测试集只在模型与解码设置锁定后单独评估。仓库不包含数据、权重或生成产物。可用 `python scripts/inspect_dataset.py --data data/flickr30k` 查看划分、训练词表和一个训练样例。
 
-## 快速运行：ResNet50 基线
+## 历史 ResNet50 实验：短跑示例（非现场演示）
 
 下面用 5,000 张图训练 5 轮 Attention 模型，并在完整验证集评分。`--output` 要用未存在的运行目录。
 
@@ -114,7 +124,7 @@ python scripts/caption_image.py path/to/image.jpg \
   --checkpoint "$DEMO/best.pt" --beam-size 3
 ```
 
-如已拥有本项目选定的 checkpoint，可直接用于最后一条命令，无需重训。SigLIP 的 Gate 或末块解冻是验证对照，不包含在演示模型里。正式测试默认不运行，也不把续训版的验证分数当成测试分数。
+如已拥有演示权重，直接使用[演示指南](docs/DEMO.md)，无需重训。SigLIP 的 Gate 或末块解冻是验证对照，不包含在演示模型里。
 
 ## 代码入口
 
