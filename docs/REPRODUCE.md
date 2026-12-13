@@ -1,6 +1,6 @@
 # 复现课设演示模型（Linux / WSL2）
 
-本指南用固定配置重训 **SigLIP `14×14` + Attention/LSTM**：冻结视觉编码器、Gate 关，先全量训练，再用最佳权重低学习率续训解码器 3 轮。无需本项目已有 checkpoint；首次运行会下载固定 revision 的第三方预训练 SigLIP 权重，并核对 SHA256。仓库不含 Flickr30k 图片或实验权重。
+本指南用固定配置重训 **SigLIP `14×14` + Attention/LSTM**：冻结视觉编码器、Gate 关，先全量训练，再用最佳权重低学习率续训解码器 3 轮。无需本项目已有 checkpoint；首次运行会下载固定 revision 的第三方预训练 SigLIP 权重，并核对 SHA256。Git 跟踪文件不含 Flickr30k 图片或实验权重。如果只想推理，按[演示指南](DEMO.md)使用私有 Release 的自训解码器和固定版本的 SigLIP，不用重训。
 
 ## 1. 取得代码与安装环境
 

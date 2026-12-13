@@ -19,14 +19,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('image', type=Path)
     parser.add_argument('--checkpoint', type=Path, required=True,
-                        help='Path to the trained checkpoint (e.g. best.pt)')
+                        help='Path to best.pt or the course decoder-only .safetensors bundle')
+    parser.add_argument('--siglip-weights', type=Path,
+                        help='Pinned upstream model.safetensors, required only for a decoder-only bundle')
     parser.add_argument('--beam-size', type=int, default=1,
                         help='Decoding width: 1 = greedy (default), 3 for the uniform/attention comparison')
     args = parser.parse_args()
     if args.beam_size < 1:
         parser.error('beam-size must be positive')
 
-    state = torch.load(args.checkpoint, map_location='cpu', weights_only=True)
+    decoder_only = args.checkpoint.suffix.lower() == '.safetensors'
+    if decoder_only and args.siglip_weights is None:
+        parser.error('--siglip-weights is required for the decoder-only .safetensors bundle')
+    if not decoder_only and args.siglip_weights is not None:
+        parser.error('--siglip-weights is only for the decoder-only .safetensors bundle')
+    if decoder_only:
+        from src.models.demo_decoder import load_demo_decoder
+
+        state = load_demo_decoder(args.checkpoint, args.siglip_weights)
+    else:
+        state = torch.load(args.checkpoint, map_location='cpu', weights_only=True)
     transform = build_eval_transform(state['config'])
     with Image.open(args.image) as image:
         pixels = transform(image.convert('RGB')).unsqueeze(0)

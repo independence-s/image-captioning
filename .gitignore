@@ -17,6 +17,8 @@ checkpoints/*
 outputs/*
 !outputs/.gitkeep
 /data/
+/flickr30k-course-demo-decoder.safetensors
+/model.safetensors
 wandb/
 runs/
 

@@ -7,7 +7,7 @@
 | 我要做什么 | 看哪里 |
 | --- | --- |
 | 阅读或提交报告 | [课程报告](docs/COURSE_REPORT.md)：包含方法、结果、误差分析和引用；提交前补封面信息 |
-| 现场演示一张图片 | [演示与提交检查清单](docs/DEMO.md)：已有权重就能跑，不用训练或准备整套数据 |
+| 现场演示一张图片 | [演示与提交检查清单](docs/DEMO.md)：下载自训解码器和固定版本 SigLIP 即可，不用重训或准备数据 |
 | 从头复现训练 | [复现指南](docs/REPRODUCE.md) · [固定配置](configs/course_final.json) |
 | 核对消融和选型过程 | [前期实验](docs/EXPERIMENT_SUMMARY.md) · [后续实验](docs/FOLLOWUP_EXPERIMENTS.md) |
 
@@ -66,7 +66,7 @@ data/flickr30k/
     └── *.jpg
 ```
 
-使用 **29,000 张训练图、1,014 张验证图、1,000 张测试图**，三个划分的图片互不重叠。词表仅从训练集文本建立；验证集用于早停和选 checkpoint；测试集只在模型与解码设置锁定后单独评估。仓库不包含数据、权重或生成产物。可用 `python scripts/inspect_dataset.py --data data/flickr30k` 查看划分、训练词表和一个训练样例。
+使用 **29,000 张训练图、1,014 张验证图、1,000 张测试图**，三个划分的图片互不重叠。词表仅从训练集文本建立；验证集用于早停和选 checkpoint；测试集只在模型与解码设置锁定后单独评估。Git 跟踪文件不包含数据、权重或生成产物；自训解码器单独附在私有 Release。可用 `python scripts/inspect_dataset.py --data data/flickr30k` 查看划分、训练词表和一个训练样例。
 
 ## 历史 ResNet50 实验：短跑示例（非现场演示）
 
