@@ -16,7 +16,7 @@ import torch
 from torch.utils.data import DataLoader
 from src.data.collate import collate_captions
 from src.data.flickr30k import Flickr30kDataset, load_flickr30k_records
-from src.data.transforms import build_transforms
+from src.data.transforms import build_eval_transform
 from src.data.vocabulary import Vocabulary
 from src.engine.trainer import run_epoch
 from src.models.factory import build_caption_model
@@ -70,11 +70,132 @@ def should_stop(history, patience):
     return len(history) - best_index - 1 >= patience
 
 
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with Path(path).open('rb') as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+INIT_CONFIG_KEYS = ('model', 'encoder', 'siglip_grid_size', 'embed_dim', 'hidden_dim',
+                    'dropout', 'attention_dim', 'attention_gate', 'transform',
+                    'random_caption', 'isolated_data_rng')
+
+
+def validate_init_metadata(init, config, manifest, vocab):
+    """Validate a pinned Gate-off P1 checkpoint without restoring its optimizer."""
+    if not isinstance(init, dict):
+        raise ValueError('Init checkpoint must contain a dictionary')
+    for key in ('model', 'config', 'manifest', 'vocab', 'epoch'):
+        if key not in init:
+            raise ValueError(f'Init checkpoint lacks {key!r}')
+    if not isinstance(init['model'], dict) or not isinstance(init['config'], dict):
+        raise ValueError('Init checkpoint model/config must be dictionaries')
+    if init['manifest'] != manifest:
+        raise ValueError('Init checkpoint manifest does not match this run')
+    init_config = init['config']
+    if init_config.get('annotation_sha256') != config['annotation_sha256']:
+        raise ValueError('Init checkpoint annotation checksum does not match')
+    if init['vocab'] != vocab.itos:
+        raise ValueError('Init checkpoint vocabulary does not match')
+    if not isinstance(init['epoch'], int) or init['epoch'] < 1:
+        raise ValueError('Init checkpoint epoch is invalid')
+    mismatched = [key for key in INIT_CONFIG_KEYS
+                  if init_config.get(key) != config.get(key)]
+    if mismatched:
+        raise ValueError('Init checkpoint architecture/config mismatch: '
+                         + ', '.join(mismatched))
+    if init_config.get('attention_gate', False):
+        raise ValueError('Init checkpoint must be Gate-off')
+    if init_config.get('siglip_train_last_block', False):
+        raise ValueError('Init checkpoint must be fully frozen')
+    if init_config.get('encoder') != 'siglip_b16' or init_config.get('siglip_grid_size') != 14:
+        raise ValueError('Init checkpoint must use the native 14x14 SigLIP encoder')
+    if not init_config.get('freeze_encoder', False):
+        raise ValueError('Init checkpoint must be fully frozen')
+    return init['epoch']
+
+
+def load_init_checkpoint(path, expected_sha256):
+    """Load a warm-start checkpoint only after matching its pinned digest."""
+    actual = sha256_file(path)
+    expected = str(expected_sha256).lower()
+    if actual != expected:
+        raise ValueError(f'Init checkpoint SHA256 mismatch: expected {expected}, got {actual}')
+    return torch.load(path, map_location='cpu', weights_only=True)
+
+
+def load_frozen_extension(source, expected_sha256, config, manifest, vocab):
+    """Fork the completed 3-epoch frozen run, changing only the stopping budget."""
+    source = Path(source)
+    state = load_init_checkpoint(source / 'latest.pt', expected_sha256)
+    old_config = state.get('config', {})
+    old_history = state.get('history', [])
+    if (old_config.get('epochs') != 3 or old_config.get('patience', 0) != 0
+            or state.get('epoch') != 3
+            or [row['epoch'] for row in old_history] != [1, 2, 3]):
+        raise ValueError('Extension requires the completed 3-epoch continuation')
+    if (old_config.get('attention_gate', False) or old_config.get('siglip_train_last_block', False)
+            or old_config.get('init_checkpoint_epoch') != 14 or not old_config.get('init_checkpoint_sha256')
+            or not old_config.get('init_checkpoint')):
+        raise ValueError('Extension requires the frozen, Gate-off epoch-14 warm start')
+    for name, content in (('config', old_config), ('manifest', manifest), ('history', old_history)):
+        if json.loads((source / f'{name}.json').read_text()) != content:
+            raise ValueError(f'Extension source {name} disagrees with checkpoint or run')
+    if state.get('manifest') != manifest or state.get('vocab') != vocab.itos:
+        raise ValueError('Extension source dataset manifest or vocabulary differs')
+    if not all(math.isfinite(r['val_loss']) for r in old_history):
+        raise ValueError('Extension source validation loss is not finite')
+    best = min(old_history, key=lambda row: row['val_loss'])
+    if best['epoch'] != 3 or best['val_loss'] != state.get('best_val'):
+        raise ValueError('Extension expects the third epoch to be the verified best')
+    if not {'model', 'optimizer', 'rng', 'data_rng'}.issubset(state):
+        raise ValueError('Extension source lacks model, optimizer or RNG state')
+    for key in ('init_checkpoint', 'init_checkpoint_sha256', 'init_checkpoint_epoch'):
+        config[key] = old_config[key]
+    if config != {**old_config, 'epochs': 20, 'patience': 4}:
+        raise ValueError('Extension may change only epochs to 20 and patience to 4')
+    return {**state, 'config': config}
+
+
+def build_param_groups(model, lr, encoder_lr=None):
+    """Give only the final SigLIP block the encoder LR; default is unchanged."""
+    trainable = [p for p in model.parameters() if p.requires_grad]
+    if not trainable:
+        raise ValueError('Model has no trainable parameters')
+    if encoder_lr is None:
+        return [{'params': trainable, 'lr': lr}]
+    last_block = [p for p in model.encoder.backbone.blocks[-1].parameters()
+                  if p.requires_grad]
+    if not last_block:
+        raise ValueError('Final SigLIP block is not trainable')
+    last_ids = {id(p) for p in last_block}
+    decoder = [p for p in trainable if id(p) not in last_ids]
+    if not decoder:
+        raise ValueError('No decoder parameters left for the second optimizer group')
+    if len(last_block) + len(decoder) != len(trainable):
+        raise ValueError('Optimizer parameter groups do not partition trainable parameters')
+    return [{'params': last_block, 'lr': encoder_lr},
+            {'params': decoder, 'lr': lr}]
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--data', type=Path, default=Path('data/flickr30k'))
     p.add_argument('--output', type=Path, default=Path('outputs/experiment_b'))
     p.add_argument('--resume', action='store_true', help='resume latest checkpoint in output directory')
+    p.add_argument('--init-checkpoint', type=Path,
+                   help='strict P1 warm start; loads model only, never optimizer/epoch/history')
+    p.add_argument('--init-checkpoint-sha256',
+                   help='pinned SHA256 of --init-checkpoint')
+    p.add_argument('--extend-from', type=Path,
+                   help='fork the completed 3-epoch frozen SigLIP run into a new output directory')
+    p.add_argument('--extend-from-sha256', help='pinned SHA256 of the extension source latest.pt')
+    p.add_argument('--siglip-train-last-block', action='store_true',
+                   help='unfreeze only the final native-14x14 SigLIP ViT block')
+    p.add_argument('--encoder-lr', type=float,
+                   help='LR for the final SigLIP block; decoder uses --lr')
     p.add_argument('--limit', type=int, default=5000)
     p.add_argument('--batch-size', type=int, default=16)
     p.add_argument('--epochs', type=int, default=15)
@@ -82,11 +203,55 @@ def main(argv=None):
     p.add_argument('--weight-decay', type=float, default=0.0001)
     p.add_argument('--patience', type=int, default=0, help='early stopping; 0 disables it')
     p.add_argument('--model', choices=('baseline', 'uniform', 'attention'), default='baseline')
+    p.add_argument('--encoder', choices=('resnet50', 'clip_rn50', 'siglip_b16'), default='resnet50',
+                   help='frozen visual backbone for the spatial attention model')
+    p.add_argument('--siglip-grid-size', type=int, choices=(7, 14),
+                   help='SigLIP grid side length (default 7; 14 preserves all patches)')
+    p.add_argument('--attention-gate', action='store_true',
+                   help='learn a per-channel gate over the attended image context')
     p.add_argument('--seed', type=int, default=42)
     p.add_argument('--fixed-caption', action='store_true', help='only for overfit/smoke checks')
     p.add_argument('--isolated-data-rng', action='store_true', help='isolate data randomness from model initialization')
     args = p.parse_args(argv)
     isolated = args.isolated_data_rng or args.model != 'baseline'
+    if args.attention_gate and args.model != 'attention':
+        p.error('--attention-gate requires --model attention')
+    if args.encoder == 'clip_rn50' and (args.model != 'attention' or args.attention_gate):
+        p.error('--encoder clip_rn50 requires --model attention without --attention-gate')
+    if args.encoder == 'siglip_b16' and args.model != 'attention':
+        p.error('--encoder siglip_b16 requires --model attention')
+    if args.attention_gate and args.encoder == 'siglip_b16' and args.siglip_grid_size != 14:
+        p.error('SigLIP --attention-gate requires --siglip-grid-size 14')
+    if args.siglip_grid_size is not None and args.encoder != 'siglip_b16':
+        p.error('--siglip-grid-size requires --encoder siglip_b16')
+    if args.init_checkpoint and args.resume:
+        p.error('--init-checkpoint cannot be combined with --resume')
+    if bool(args.extend_from) != bool(args.extend_from_sha256):
+        p.error('--extend-from and --extend-from-sha256 must be provided together')
+    if args.extend_from and (args.resume or args.init_checkpoint or args.output.resolve() == args.extend_from.resolve()):
+        p.error('--extend-from needs a separate output and cannot be combined with --resume or --init-checkpoint')
+    if args.extend_from and (args.encoder != 'siglip_b16' or args.siglip_grid_size != 14
+                             or args.attention_gate or args.siglip_train_last_block
+                             or args.epochs != 20 or args.patience != 4):
+        p.error('--extend-from requires frozen 14x14 SigLIP, Gate off, 20 epochs and patience 4')
+    if args.init_checkpoint_sha256 and not args.init_checkpoint:
+        p.error('--init-checkpoint-sha256 requires --init-checkpoint')
+    if args.init_checkpoint and not args.init_checkpoint_sha256:
+        p.error('--init-checkpoint requires --init-checkpoint-sha256')
+    if args.init_checkpoint and (args.encoder != 'siglip_b16' or args.model != 'attention'):
+        p.error('--init-checkpoint requires --encoder siglip_b16 --model attention')
+    if args.init_checkpoint and args.siglip_grid_size != 14:
+        p.error('--init-checkpoint requires --siglip-grid-size 14')
+    if args.siglip_train_last_block and args.encoder != 'siglip_b16':
+        p.error('--siglip-train-last-block requires --encoder siglip_b16')
+    if args.siglip_train_last_block and args.siglip_grid_size != 14:
+        p.error('--siglip-train-last-block requires --siglip-grid-size 14')
+    if args.encoder_lr is not None and not args.siglip_train_last_block:
+        p.error('--encoder-lr requires --siglip-train-last-block')
+    if args.siglip_train_last_block and args.encoder_lr is None:
+        p.error('--siglip-train-last-block requires --encoder-lr')
+    if args.encoder_lr is not None and (not math.isfinite(args.encoder_lr) or args.encoder_lr <= 0):
+        p.error('encoder-lr must be positive and finite')
     if args.model != 'baseline' and args.output == Path('outputs/experiment_b'):
         p.error('Specify a separate --output for a new model')
     if args.patience < 0:
@@ -114,6 +279,17 @@ def main(argv=None):
         config.update(model=args.model, embed_dim=256, hidden_dim=512, dropout=0.3,
                       attention_dim=512, random_caption=not args.fixed_caption,
                       transform='resize224_imagenet_no_flip', isolated_data_rng=isolated)
+    if args.encoder == 'clip_rn50':
+        config.update(encoder=args.encoder, transform='resize224_clip_no_flip')
+    elif args.encoder == 'siglip_b16':
+        config.update(encoder=args.encoder, transform='resize224_siglip_no_flip')
+        if args.siglip_grid_size == 14:
+            config['siglip_grid_size'] = 14
+    if args.attention_gate:
+        config['attention_gate'] = True
+    if args.siglip_train_last_block:
+        config['siglip_train_last_block'] = True
+        config['encoder_lr'] = args.encoder_lr
     if args.patience:
         config['patience'] = args.patience
     manifest = {'train': [r['filename'] for r in train],
@@ -121,6 +297,15 @@ def main(argv=None):
                 'examples': [r['filename'] for r in examples]}
     if any(len(names) != len(set(names)) for names in manifest.values()):
         raise ValueError('duplicate filenames in dataset')
+    init_state = None
+    if args.init_checkpoint:
+        if not args.init_checkpoint.is_file():
+            raise FileNotFoundError(f'No init checkpoint: {args.init_checkpoint}')
+        init_state = load_init_checkpoint(args.init_checkpoint, args.init_checkpoint_sha256)
+        init_epoch = validate_init_metadata(init_state, config, manifest, vocab)
+        config['init_checkpoint'] = str(args.init_checkpoint.resolve())
+        config['init_checkpoint_sha256'] = args.init_checkpoint_sha256.lower()
+        config['init_checkpoint_epoch'] = init_epoch
     out = args.output
     latest = out / 'latest.pt'
     best = out / 'best.pt'
@@ -135,11 +320,18 @@ def main(argv=None):
         if json.loads((out / 'config.json').read_text()) != config or json.loads((out / 'manifest.json').read_text()) != manifest:
             raise ValueError('Experiment metadata does not match checkpoint')
     else:
+        state = (load_frozen_extension(args.extend_from, args.extend_from_sha256, config, manifest, vocab)
+                 if args.extend_from else None)
         out.mkdir(parents=True, exist_ok=False)
         atomic_json(out / 'config.json', config)
         atomic_json(out / 'manifest.json', manifest)
-        state = None
-    _, eval_transform = build_transforms(224)
+        if args.extend_from:
+            atomic_json(out / 'extension_source.json', {
+                'checkpoint': str((args.extend_from / 'latest.pt').resolve()),
+                'checkpoint_sha256': args.extend_from_sha256.lower(), 'epoch': state['epoch'],
+                'restored': ['model', 'optimizer', 'history', 'rng', 'data_rng'],
+            })
+    eval_transform = build_eval_transform(config)
     image_dir = args.data / 'flickr30k-images'
     caption_rng = random.Random(args.seed) if isolated else None
     data_generator = torch.Generator().manual_seed(args.seed) if isolated else None
@@ -152,11 +344,19 @@ def main(argv=None):
                               pin_memory=True, collate_fn=collate, generator=data_generator)
     val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, num_workers=0, pin_memory=True, collate_fn=collate)
     device = torch.device('cuda')
-    model = build_caption_model(len(vocab), vocab.pad_idx, config, pretrained=True).to(device)
+    load_pretrained = args.init_checkpoint is None and (state is None or args.encoder == 'resnet50')
+    model = build_caption_model(len(vocab), vocab.pad_idx, config, pretrained=load_pretrained).to(device)
+    if init_state is not None:
+        try:
+            model.load_state_dict(init_state['model'], strict=True)
+        except RuntimeError as error:
+            raise ValueError('Init checkpoint model state does not match the configured model') from error
+        del init_state
     parameter_counts = {'total': sum(p.numel() for p in model.parameters()),
                         'trainable': sum(p.numel() for p in model.parameters() if p.requires_grad)}
     atomic_json(out / 'parameters.json', parameter_counts)
-    optimizer = torch.optim.AdamW((p for p in model.parameters() if p.requires_grad), lr=args.lr, weight_decay=args.weight_decay)
+    optimizer = torch.optim.AdamW(build_param_groups(model, args.lr, args.encoder_lr),
+                                  lr=args.lr, weight_decay=args.weight_decay)
     if isolated:
         # Align post-initialization dropout RNG; local data streams stay independent.
         torch.manual_seed(args.seed)

@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>图像描述 · Flickr30k</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6f3;color:#182b25;font:16px/1.6 system-ui,sans-serif}
+main{width:min(1120px,92%);margin:7vh auto}
+header,footer{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+h1{font-size:clamp(26px,4vw,40px);letter-spacing:-.03em;margin:0 0 20px}
+small,footer{font-size:14px;color:#536960}
+section{display:grid;grid-template-columns:1.45fr 1fr;background:white;border:1px solid #dce3df;border-radius:24px;padding:16px;box-shadow:0 12px 50px #17352509}
+button{font:inherit;cursor:pointer;color:inherit}
+#drop{position:relative;display:grid;place-items:center;border:2px dashed #a6bdb2;border-radius:16px;background:#f5f9f6;min-height:390px;height:55vh;padding:0;overflow:hidden}
+#drop:hover,body.drag #drop{border-color:#15755a;background:#e5f5eb}
+body.drag #drop{outline:3px solid #57b396}
+#drop strong{display:block;font-size:20px;margin:12px 0 4px}
+#drop svg{width:60px;stroke:#287b5c;fill:none;stroke-width:1.5}
+img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#12231e}
+article{display:flex;flex-direction:column;padding:clamp(16px,3.2vw,48px);min-width:0}
+h2{margin:0;color:#00030288;font-size:20px;letter-spacing:.06em}
+#result{margin:auto 0;padding:32px 0;font:clamp(24px,2.5vw,34px)/1.36 Georgia,serif;overflow-wrap:anywhere}
+#result:lang(zh-CN){font:18px/1.7 system-ui,sans-serif;color:#52695d}
+#result.error{color:#a12f21}
+#pick{background:#186548;color:white;border:0;border-radius:12px;padding:13px 24px;font-weight:600}
+#pick:hover{background:#124b39}
+footer{margin:18px 4px;overflow-wrap:anywhere}
+@media(max-width:720px){main{margin:4vh auto}section{grid-template-columns:1fr;padding:10px}#drop{min-height:240px;height:42vh}#result{padding:16px 0 24px}}
+</style>
+<main>
+  <header><h1>图像描述</h1></header>
+  <section>
+    <input id="file" type="file" accept="image/jpeg,image/png,image/webp" hidden>
+    <button id="drop" aria-label="选择或拖入图片">
+      <span><svg viewBox="0 0 48 48" aria-hidden="true"><rect x="5" y="7" width="38" height="34" rx="5"/><circle cx="16" cy="18" r="4"/><path d="m5 35 11-9 7 6 10-12 10 10"/></svg>
+      <strong>拖入图片，或点击选择</strong><small>JPG、PNG、WebP · 最大 15 MB</small></span>
+      <img id="preview" alt="所选图片预览" hidden>
+    </button>
+    <article>
+      <h2>英文描述</h2>
+      <p id="result" role="status">选好图片后，模型会自动生成一句英文描述。</p>
+      <button id="pick">选择图片</button>
+    </article>
+  </section>
+  <footer><span id="name">Flickr30k</span><span>SigLIP + Attention / LSTM &nbsp; · &nbsp; Beam 3</span></footer>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const file = $('file'), preview = $('preview'), result = $('result');
+$('drop').onclick = $('pick').onclick = () => file.click();
+file.onchange = () => { select(file.files[0]); file.value = ''; };
+window.ondragover = e => { e.preventDefault(); document.body.classList.add('drag'); };
+window.ondragleave = e => { if (!e.relatedTarget) document.body.classList.remove('drag'); };
+window.ondrop = e => {
+  e.preventDefault();
+  document.body.classList.remove('drag');
+  select(e.dataTransfer.files[0]);
+};
+let current;
+async function select(image) {
+  if (!image) return;
+  current?.abort();
+  const request = current = new AbortController();
+  if (preview.src) URL.revokeObjectURL(preview.src);
+  preview.hidden = true;
+  $('name').textContent = image.name;
+  $('pick').textContent = '换一张图片';
+  result.lang = 'zh-CN';
+  result.className = '';
+  result.textContent = '正在生成描述…';
+  try {
+    if (!['image/jpeg','image/png','image/webp'].includes(image.type)) throw Error('请选择 JPG、PNG 或 WebP 图片。');
+    if (image.size > 15 * 1024 * 1024) throw Error('请使用 15 MB 以内的图片。');
+    preview.src = URL.createObjectURL(image);
+    await preview.decode().catch(() => { throw Error('图片无法打开，请换一张。'); });
+    if (request !== current) return;
+    preview.hidden = false;
+    const response = await fetch('/caption', {
+      method:'POST', headers:{'Content-Type':'application/octet-stream'}, body:image, signal:request.signal
+    });
+    const text = await response.text();
+    if (request !== current) return;
+    if (!response.ok) throw Error(text);
+    if (!text.trim()) throw Error('没有生成描述，请换一张图片。');
+    result.lang = 'en';
+    result.textContent = text;
+  } catch (error) {
+    if (request !== current) return;
+    result.className = 'error';
+    result.textContent = error instanceof TypeError ? '无法连接模型，请检查本地服务是否运行。' : error.message;
+  }
+}
+</script>
+</html>

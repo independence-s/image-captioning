@@ -11,12 +11,17 @@ __pycache__/
 venv/
 env/
 
+# Local course documents
+/docs/
+
 # Project artifacts
 checkpoints/*
 !checkpoints/.gitkeep
 outputs/*
 !outputs/.gitkeep
 /data/
+/flickr30k-course-demo-decoder.safetensors
+/model.safetensors
 wandb/
 runs/
 

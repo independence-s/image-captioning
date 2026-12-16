@@ -11,7 +11,7 @@ import torch
 from PIL import Image, ImageDraw
 
 from src.data.flickr30k import load_flickr30k_records
-from src.data.transforms import build_transforms
+from src.data.transforms import build_eval_transform
 from src.data.vocabulary import Vocabulary
 from src.models.factory import build_caption_model
 
@@ -41,7 +41,7 @@ def main():
     model.eval()
     with Image.open(args.data / 'flickr30k-images' / name) as im:
         original = im.convert('RGB')
-    _, transform = build_transforms(224)
+    transform = build_eval_transform(state['config'])
     ids, weights = model.generate(transform(original)[None].to(device), vocab.bos_idx,
                                    vocab.eos_idx, max_len=50, return_attention=True)
     ids, weights = ids[0].tolist(), weights[0].detach().cpu()

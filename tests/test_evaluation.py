@@ -1,6 +1,6 @@
 import pytest
 
-from scripts.evaluate_baseline import score_predictions
+from scripts.evaluate_baseline import score_predictions, select_evaluation_records
 
 
 def corpus(exact=True):
@@ -24,3 +24,31 @@ def test_invalid_corpus_is_rejected():
     rows[1]['filename'] = rows[0]['filename']
     with pytest.raises(ValueError):
         score_predictions(rows)
+
+
+@pytest.fixture
+def partitions():
+    train, val = [{'filename': 'train.jpg'}], [{'filename': 'val.jpg'}]
+    test = [{'filename': f'test_{i}.jpg', 'captions': ['example'] * 5} for i in range(1000)]
+    return {'train': train, 'val': val, 'test': test}, {'train': ['train.jpg'], 'validation': ['val.jpg']}
+
+
+def test_evaluation_test_split_requires_explicit_selection(partitions):
+    splits, manifest = partitions
+    assert select_evaluation_records(splits, manifest, 'val') == splits['val']
+    assert select_evaluation_records(splits, manifest, 'test') == splits['test']
+
+
+@pytest.mark.parametrize('overlap', ['train.jpg', 'val.jpg'])
+def test_evaluation_rejects_overlapping_test_image(partitions, overlap):
+    splits, manifest = partitions
+    splits['test'][0]['filename'] = overlap
+    with pytest.raises(ValueError, match='overlaps'):
+        select_evaluation_records(splits, manifest, 'test')
+
+
+def test_evaluation_rejects_incomplete_test_split(partitions):
+    splits, manifest = partitions
+    splits['test'].pop()
+    with pytest.raises(ValueError, match='1,000 unique'):
+        select_evaluation_records(splits, manifest, 'test')

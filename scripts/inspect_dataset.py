@@ -1,6 +1,11 @@
-"""Inspect one real Flickr30k sample. Run from the project root."""
+"""Inspect Flickr30k split counts and one real training sample."""
 
+import argparse
+import sys
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 
 from src.data.flickr30k import Flickr30kDataset, load_flickr30k_records
 from src.data.transforms import build_transforms
@@ -8,7 +13,9 @@ from src.data.vocabulary import Vocabulary
 
 
 def main():
-    root = Path("data/flickr30k")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--data', type=Path, default=Path('data/flickr30k'))
+    root = parser.parse_args().data
     records = load_flickr30k_records(root / "dataset_flickr30k.json")
     for split, label in (("train", "训练"), ("val", "验证"), ("test", "测试")):
         print(f"{label}图片: {len(records[split])}")

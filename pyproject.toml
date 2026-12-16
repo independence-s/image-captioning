@@ -1,7 +1,7 @@
 [project]
 name = "image-captioning"
 version = "0.1.0"
-description = "CNN-LSTM image captioning baseline"
+description = "Flickr30k image captioning with ResNet, CLIP and SigLIP encoders and an Attention/LSTM decoder"
 requires-python = ">=3.10"
 
 [tool.pytest.ini_options]

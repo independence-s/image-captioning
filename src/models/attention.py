@@ -85,6 +85,10 @@ class ContextCaptionModel(nn.Module):
         freeze_encoder=True,
         attention_dim=512,
         mode="attention",
+        attention_gate=False,
+        encoder_name='resnet50',
+        siglip_grid_size=7,
+        siglip_train_last_block=False,
     ):
         super().__init__()
 
@@ -92,16 +96,42 @@ class ContextCaptionModel(nn.Module):
             raise ValueError(
                 f"Unsupported mode: {mode!r}; expected 'attention' or 'uniform'"
             )
+        if attention_gate and mode != "attention":
+            raise ValueError("Attention gate requires attention mode")
+        if siglip_grid_size != 7 and encoder_name != 'siglip_b16':
+            raise ValueError('A non-default SigLIP grid requires the SigLIP encoder')
+        if siglip_train_last_block and (encoder_name != 'siglip_b16' or siglip_grid_size != 14):
+            raise ValueError('A trainable final block requires the native 14×14 SigLIP encoder')
 
         self.mode = mode
         self.vocab_size = vocab_size
         self.pad_idx = pad_idx
         self.hidden_dim = hidden_dim
 
-        self.encoder = SpatialResNet50Encoder(
-            pretrained=pretrained,
-            freeze=freeze_encoder,
-        )
+        if encoder_name == 'resnet50':
+            self.encoder = SpatialResNet50Encoder(
+                pretrained=pretrained, freeze=freeze_encoder,
+            )
+        elif encoder_name in ('clip_rn50', 'siglip_b16'):
+            if mode != 'attention' or not freeze_encoder:
+                raise ValueError(f'{encoder_name} requires frozen attention mode')
+            if attention_gate and not (encoder_name == 'siglip_b16' and siglip_grid_size == 14):
+                raise ValueError('A non-ResNet attention gate requires the native 14×14 SigLIP grid')
+            # Keep the shared decoder initialized identically to ResNet50
+            # for a matched seed, regardless of the spatial encoder's RNG.
+            SpatialResNet50Encoder(pretrained=False)
+            with torch.random.fork_rng(devices=[]):
+                if encoder_name == 'clip_rn50':
+                    from .clip_encoder import SpatialCLIPRN50Encoder
+                    self.encoder = SpatialCLIPRN50Encoder(pretrained=pretrained)
+                else:
+                    from .siglip_encoder import SpatialSigLIPB16Encoder
+                    self.encoder = SpatialSigLIPB16Encoder(
+                        pretrained=pretrained, grid_size=siglip_grid_size,
+                        train_last_block=siglip_train_last_block,
+                    )
+        else:
+            raise ValueError(f'Unknown spatial encoder: {encoder_name}')
 
         self.embedding = nn.Embedding(
             num_embeddings=vocab_size,
@@ -131,6 +161,10 @@ class ContextCaptionModel(nn.Module):
             )
         else:
             self.attention = None
+
+        self.attention_gate = (
+            nn.Linear(hidden_dim, self.feature_dim) if attention_gate else None
+        )
 
     def init_hidden(self, features):
         """Initialize ``h`` and ``c`` from the mean spatial feature."""
@@ -162,6 +196,9 @@ class ContextCaptionModel(nn.Module):
         """
         embedding = self.embedding(input_tokens)
         context, weights = self.attend(features, h, projected)
+        if self.attention_gate is not None:
+            # Scale the context channels using the pre-step hidden state.
+            context = context * torch.sigmoid(self.attention_gate(h))
         lstm_input = torch.cat([embedding, context], dim=1)
         h, c = self.lstm_cell(lstm_input, (h, c))
         logits = self.fc(self.dropout(h))

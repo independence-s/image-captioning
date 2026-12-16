@@ -6,6 +6,7 @@ from torch import nn
 from torchvision.models import ResNet50_Weights
 
 from src.models.attention import ContextCaptionModel, SpatialResNet50Encoder
+from src.models.factory import build_caption_model
 from src.models.modules.attention import AdditiveAttention
 
 
@@ -168,6 +169,39 @@ def test_uniform_mode_has_no_attention_parameters_and_exact_weights(fake_resnet)
     assert torch.allclose(alphas.sum(dim=-1), torch.ones(2, 3), atol=1e-6)
 
 
+def test_attention_gate_scales_context_channels_and_receives_gradients(fake_resnet):
+    torch.manual_seed(0)
+    model = make_model(attention_gate=True)
+    model.eval()
+    features = torch.ones(2, 3, model.feature_dim)
+    h = torch.zeros(2, model.hidden_dim)
+    h[:, 0] = torch.tensor([-1.0, 1.0])
+    c = torch.zeros_like(h)
+    tokens = torch.full((2,), BOS_IDX)
+    gate = model.attention_gate
+    with torch.no_grad():
+        gate.weight.zero_()
+        gate.bias.zero_()
+        gate.weight[:2, 0] = torch.tensor([1.0, -1.0])
+
+    inputs = []
+    with torch.no_grad():
+        context, expected_weights = model.attend(features, h)
+    hook = model.lstm_cell.register_forward_pre_hook(lambda _module, args: inputs.append(args[0]))
+    try:
+        logits, _, _, weights = model.decode_step(features, tokens, h, c)
+    finally:
+        hook.remove()
+
+    expected_gate = torch.full_like(context, 0.5)
+    expected_gate[:, :2] = torch.sigmoid(torch.tensor([[-1.0, 1.0], [1.0, -1.0]]))
+    assert torch.allclose(inputs[0][:, model.embedding.embedding_dim:], context * expected_gate)
+    assert torch.allclose(weights, expected_weights)
+    logits.square().mean().backward()
+    assert gate.weight.grad is not None
+    assert gate.weight.grad.abs().sum() > 0
+
+
 def test_feature_projection_is_computed_once_per_caption(fake_resnet):
     model = make_model()
     images, captions = toy_batch()
@@ -230,9 +264,10 @@ def test_gradients_reach_attention_and_decoder_but_not_frozen_backbone(fake_resn
         assert parameter.grad.abs().sum() > 0, name
 
 
-def test_state_dict_save_load_roundtrip(tmp_path, fake_resnet):
+@pytest.mark.parametrize("attention_gate", [False, True])
+def test_state_dict_save_load_roundtrip(tmp_path, fake_resnet, attention_gate):
     torch.manual_seed(0)
-    model = make_model()
+    model = make_model(attention_gate=attention_gate)
     model.eval()
     images, captions = toy_batch()
 
@@ -244,9 +279,13 @@ def test_state_dict_save_load_roundtrip(tmp_path, fake_resnet):
     path = tmp_path / "context_caption.pt"
     torch.save(model.state_dict(), path)
 
-    reloaded = make_model()
+    config = dict(model="attention", embed_dim=16, hidden_dim=12, attention_dim=8, dropout=0.1)
+    if attention_gate:
+        config["attention_gate"] = True
+    reloaded = build_caption_model(VOCAB_SIZE, 0, config, pretrained=False)
     state = torch.load(path, map_location="cpu", weights_only=True)
     assert set(state) == set(reloaded.state_dict())
+    assert ("attention_gate.weight" in state) == attention_gate
     reloaded.load_state_dict(state)
     reloaded.eval()
 

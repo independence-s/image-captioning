@@ -1,4 +1,4 @@
-"""Evaluate caption checkpoints on validation images only (five references)."""
+"""Evaluate caption checkpoints on validation, or explicitly on the full test split."""
 
 import argparse
 import contextlib
@@ -17,7 +17,7 @@ from pycocoevalcap.bleu.bleu import Bleu
 from pycocoevalcap.cider.cider import Cider
 
 from src.data.flickr30k import Flickr30kDataset, load_flickr30k_records
-from src.data.transforms import build_transforms
+from src.data.transforms import build_eval_transform
 from src.data.vocabulary import Vocabulary
 from src.models.factory import build_caption_model
 
@@ -43,12 +43,31 @@ def score_predictions(predictions):
     return scores
 
 
+def select_evaluation_records(splits, manifest, split):
+    if [r['filename'] for r in splits['val']] != manifest['validation']:
+        raise ValueError('Validation split does not match training experiment')
+    records = splits[split]
+    if split == 'test':
+        names = {r['filename'] for r in records}
+        train_names = {r['filename'] for r in splits['train']}
+        if len(records) != 1000 or len(names) != len(records):
+            raise ValueError('Expected all 1,000 unique Flickr30k test images')
+        if names.intersection(train_names) or names.intersection(manifest['validation']):
+            raise ValueError('Test split overlaps the training or validation split')
+        if not set(manifest['train']).issubset(train_names):
+            raise ValueError('Checkpoint training manifest does not match the training split')
+        if any(len(r['captions']) != 5 for r in records):
+            raise ValueError('Expected five original reference captions per test image')
+    return records
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--checkpoint', type=Path, default=Path('outputs/experiment_b/best.pt'))
     parser.add_argument('--data', type=Path, default=Path('data/flickr30k'))
     default_output = Path('outputs/experiment_b/evaluation')
     parser.add_argument('--output', type=Path, default=default_output)
+    parser.add_argument('--split', choices=('val', 'test'), default='val')
     parser.add_argument('--batch-size', type=int, default=16)
     parser.add_argument('--max-len', type=int, default=50)
     parser.add_argument('--beam-size', type=int, default=1,
@@ -59,6 +78,8 @@ def main():
         parser.error('batch-size and max-len must be positive')
     if args.beam_size < 1:
         parser.error('beam-size must be positive')
+    if args.split == 'test' and args.output.resolve() == default_output.resolve():
+        parser.error('Test evaluation requires a separate --output directory')
     if args.beam_size > 1 and args.output.resolve() == default_output.resolve():
         parser.error('Beam search requires a separate --output directory')
     if args.output.exists():
@@ -75,16 +96,14 @@ def main():
     digest = hashlib.sha256(annotation.read_bytes()).hexdigest()
     if digest != checkpoint['config']['annotation_sha256']:
         raise ValueError('Annotation checksum does not match training checkpoint')
-    records = load_flickr30k_records(annotation)['val']
-    if [r['filename'] for r in records] != checkpoint['manifest']['validation']:
-        raise ValueError('Validation split does not match training experiment')
+    records = select_evaluation_records(load_flickr30k_records(annotation), checkpoint['manifest'], args.split)
     vocab = Vocabulary(checkpoint['vocab'][4:])
     if vocab.itos != checkpoint['vocab']:
         raise ValueError('Checkpoint special token ordering is incompatible')
     model = build_caption_model(len(vocab), vocab.pad_idx, checkpoint.get('config'), pretrained=False).to(args.device)
     model.load_state_dict(checkpoint['model'])
     model.eval()
-    _, transform = build_transforms(224)
+    transform = build_eval_transform(checkpoint['config'])
     dataset = Flickr30kDataset(records, args.data / 'flickr30k-images', vocab, transform)
     # No caption padding needed: inference uses images only.
     def collate_images(batch):
@@ -104,8 +123,10 @@ def main():
                 print(f'generated {len(predictions)}/{len(records)}', flush=True)
     assert len(predictions) == len(records)
     scores = score_predictions(predictions)
-    report = {'metrics': scores, 'images': len(predictions), 'split': 'val',
+    reference_split = 'validation' if args.split == 'val' else 'test'
+    report = {'metrics': scores, 'images': len(predictions), 'split': args.split,
               'model': model_name,
+              'attention_gate': checkpoint.get('config', {}).get('attention_gate', False),
               'checkpoint': str(args.checkpoint.resolve()), 'epoch': checkpoint['epoch'],
               'checkpoint_sha256': hashlib.sha256(args.checkpoint.read_bytes()).hexdigest(),
               'annotation_sha256': digest, 'device': args.device,
@@ -115,7 +136,11 @@ def main():
                            'references': 'original raw text, no vocabulary/UNK replacement',
                            'implementation': 'pycocoevalcap==' + importlib.metadata.version('pycocoevalcap'),
                            'bleu': 'corpus BLEU-1..4, raw 0..1 (not multiplied by 100)',
-                           'cider': 'Cider(n=4,sigma=6); native scale (implementation includes factor 10), not multiplied by 100; DF from validation references'}}
+                           'cider': f'Cider(n=4,sigma=6); native scale (implementation includes factor 10), not multiplied by 100; DF from {reference_split} references'}}
+    if 'encoder' in checkpoint['config']:
+        report['encoder'] = checkpoint['config']['encoder']
+    if 'siglip_grid_size' in checkpoint['config']:
+        report['siglip_grid_size'] = checkpoint['config']['siglip_grid_size']
     if decoding:
         report['protocol']['beam_score'] = 'sum of log_softmax token scores, no length normalization'
     args.output.mkdir(parents=True, exist_ok=False)

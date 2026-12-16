@@ -1,4 +1,7 @@
-"""Train the CNN-LSTM baseline; defaults to a deterministic 32-image smoke run."""
+"""Legacy CNN-LSTM trainer for historical checkpoints (32-image smoke by default).
+
+For new runs, use scripts/train_experiment_b.py or scripts/reproduce_course.py.
+"""
 
 import argparse
 import json

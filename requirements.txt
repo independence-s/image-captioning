@@ -1,7 +1,10 @@
-# CUDA build (matches RTX 4060 / driver 616.56 on WSL2).
-# Recreate with:  uv pip install -r requirements.txt
+# Daily inference, training and tests. For the original experiment use repro/uv.lock.
 torch
 torchvision
 pillow
-pytest
+timm==1.0.32
+open-clip-torch==3.2.0
+huggingface-hub
+safetensors
 pycocoevalcap==1.2
+pytest
