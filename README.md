@@ -70,27 +70,27 @@ HF_HUB_OFFLINE=1 "$PYTHON" scripts/caption_image.py "$IMAGE" \
 
 ### 没有完整 checkpoint：使用发行版
 
-将 [私有 Release 的自训解码器](https://github.com/independence-s/image-captioning/releases/tag/course-demo-decoder-v1) `flickr30k-course-demo-decoder.safetensors`（约 59.6 MB）和[固定版本的第三方 SigLIP 权重](https://huggingface.co/timm/vit_base_patch16_siglip_224.v2_webli/resolve/4c3661e5ac879a276ddc5ddc6d3f0ecc78fd5d82/model.safetensors) `model.safetensors`（约 372 MB）放在仓库根目录。两份文件都要校验；成功后可离线运行：
+将 [私有 Release 的自训解码器](https://github.com/independence-s/image-captioning/releases/tag/course-demo-decoder-v1) `flickr30k-course-demo-decoder.safetensors`（约 59.6 MB）和[固定版本的第三方 SigLIP 权重](https://huggingface.co/timm/vit_base_patch16_siglip_224.v2_webli/resolve/4c3661e5ac879a276ddc5ddc6d3f0ecc78fd5d82/model.safetensors) `model.safetensors`（约 372 MB）放在仓库根目录。准备好后可离线运行：
 
 ```bash
 PYTHON=.venv/bin/python
 IMAGE='/path/to/my photo.jpg'
 
-if sha256sum -c <<'EOF'
-305ca26dbff37e768561b9b745b03921417f32c4b1f22a35942dc57fbc9bf2e8  flickr30k-course-demo-decoder.safetensors
-9106b0d8d9d02ea90fc3571fffd1557cf444736f695ee40b1e57c856bc3d9494  model.safetensors
-EOF
-then
-  HF_HUB_OFFLINE=1 "$PYTHON" scripts/caption_image.py "$IMAGE" \
-    --checkpoint flickr30k-course-demo-decoder.safetensors \
-    --siglip-weights model.safetensors --beam-size 3
-fi
+HF_HUB_OFFLINE=1 "$PYTHON" scripts/caption_image.py "$IMAGE" \
+  --checkpoint flickr30k-course-demo-decoder.safetensors \
+  --siglip-weights model.safetensors --beam-size 3
 ```
 
 ## 实验结果
 
-| 权重（均用 Beam 3） | 评分划分 | BLEU-4 | CIDEr |
-| --- | --- | ---: | ---: |
-| 初训第 14 轮，测试前锁定 | 1,000 张测试图 | 0.3104 | 0.7076 |
-| 演示版，冻结编码器后续训解码器 3 轮 | 1,014 张验证图 | 0.3378 | 0.7607 |
-| 同一演示版（选定后补测） | 1,000 张测试图 | 0.3295 | 0.7400 |
+**和最初的 ResNet50 模型相比，最终演示版生成的描述更接近人工参考。** 我们让三个版本给同一批 1,000 张 Flickr30k 测试图各写一句英文描述，再和每张图的 5 条人工描述比较。三个版本都用 Beam 3 生成句子。
+
+| 模型版本（同一批 1,000 张测试图） | BLEU-4 | CIDEr |
+| --- | ---: | ---: |
+| ResNet50 + 空间注意力 + LSTM：换用 SigLIP 之前的对照版本 | 0.2167 | 0.4360 |
+| SigLIP + 空间注意力 + LSTM：初次训练选出的第 14 轮 | 0.3104 | 0.7076 |
+| **最终演示版：从第 14 轮接着训练解码器 3 轮** | **0.3295** | **0.7400** |
+
+BLEU-4 看生成句子和人工描述有多少用词及短语重合；CIDEr 更重视多条人工描述中一致出现、且能区分这张图的词和短语。两项指标都是越高越好。可以在网页的「测试集浏览」里对照原图、模型预测和人工描述。
+
+第 14 轮版本是在第一次 SigLIP 测试前选好的。续训 3 轮的演示版则先在验证集上选定，之后才拿同一批测试图补测。表里只放测试集分数，不把验证集分数混进来比较。
