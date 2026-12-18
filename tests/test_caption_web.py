@@ -1,6 +1,7 @@
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from io import BytesIO
+import json
 import sys
 from threading import Thread
 
@@ -11,7 +12,12 @@ from scripts import caption_web
 
 
 @pytest.fixture
-def request_page():
+def request_page(tmp_path, monkeypatch, request):
+    monkeypatch.setattr(caption_web, 'PREDICTIONS', tmp_path / 'predictions.json')
+    monkeypatch.setattr(caption_web, 'IMAGES', tmp_path)
+    if hasattr(request, 'param'):
+        caption_web.PREDICTIONS.write_text(json.dumps(request.param))
+
     def caption(image):
         return f'{image.width} by {image.height}'
 
@@ -25,7 +31,8 @@ def request_page():
                 client.request('GET' if data is None else 'POST', path, data,
                                {'Content-Type': 'application/octet-stream'})
                 response = client.getresponse()
-                return response.status, response.read().decode()
+                body = response.read()
+                return response.status, body if response.getheader('Content-Type') == 'image/jpeg' else body.decode()
             finally:
                 client.close()
 
@@ -36,7 +43,21 @@ def request_page():
             thread.join()
 
 
+@pytest.mark.parametrize('request_page', [[
+    {'filename': 'one.jpg', 'references': ['ref'] * 5, 'generated': 'a saved caption'},
+    {'filename': 'two.jpg', 'references': ['ref'] * 5, 'generated': 'no photo'},
+]], indirect=True)
+def test_browse_saved_results_and_original_image(request_page, tmp_path):
+    Image.new('RGB', (8, 4)).save(tmp_path / 'one.jpg')
+    status, data = request_page('/test-set')
+    assert status == 200 and json.loads(data)[0]['generated'] == 'a saved caption'
+    assert request_page('/test-images/0') == (200, (tmp_path / 'one.jpg').read_bytes())
+    for index in ['1', '2', '-1', 'one.jpg']:
+        assert request_page('/test-images/' + index)[0] == 404
+
+
 def test_page_accepts_successive_images_and_respects_exif(request_page):
+    assert request_page('/test-set')[0] == 404
     status, page = request_page('/')
     assert status == 200 and 'id="preview"' in page
     for orientation, expected in [(1, '8 by 4'), (6, '4 by 8')]:

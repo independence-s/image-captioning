@@ -3,6 +3,7 @@
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
+import json
 from pathlib import Path
 from threading import Lock
 import traceback
@@ -14,25 +15,64 @@ from scripts.caption_image import load_captioner
 PAGE = Path(__file__).with_name('caption_web.html')
 DEFAULT_MODEL = Path('outputs/siglip_grid14_followup/lastblock_prep/frozen/best.pt')
 MAX_BYTES = 15 * 1024 * 1024
+PREDICTIONS = Path('outputs/siglip_grid14_followup/demo_posthoc_test_beam3/predictions.json')
+IMAGES = Path('data/flickr30k/flickr30k-images')
+
+
+def load_test_rows():
+    """Keep upload inference usable even without local evaluation files."""
+    try:
+        rows = json.loads(PREDICTIONS.read_text(encoding='utf-8'))
+        if not isinstance(rows, list) or not rows or not all(
+            isinstance(row, dict) and isinstance(row.get('filename'), str)
+            and Path(row['filename']).name == row['filename'] and row['filename'].lower().endswith('.jpg')
+            and isinstance(row.get('generated'), str) and isinstance(row.get('references'), list)
+            and len(row['references']) == 5 and all(isinstance(ref, str) for ref in row['references'])
+            for row in rows
+        ):
+            raise ValueError('Invalid test predictions')
+    except (OSError, ValueError):
+        return []
+    return rows
 
 
 def make_handler(caption):
     inference = Lock()
+    rows = load_test_rows()
 
     class Handler(BaseHTTPRequestHandler):
         def reply(self, status, text, mime='text/plain'):
-            body = text.encode('utf-8')
+            if isinstance(text, bytes):
+                body = text
+            else:
+                body = text.encode('utf-8')
+                mime += '; charset=utf-8'
             self.send_response(status)
-            self.send_header('Content-Type', mime + '; charset=utf-8')
+            self.send_header('Content-Type', mime)
             self.send_header('Content-Length', str(len(body)))
             self.send_header('Cache-Control', 'no-store')
             self.end_headers()
             self.wfile.write(body)
 
         def do_GET(self):
-            if self.path != '/':
-                return self.reply(404, 'Not found')
-            self.reply(200, PAGE.read_text(encoding='utf-8'), 'text/html')
+            if self.path == '/':
+                return self.reply(200, PAGE.read_text(encoding='utf-8'), 'text/html')
+            if self.path == '/test-set':
+                if not rows:
+                    return self.reply(404, '未找到有效的测试结果。请按 README 准备 predictions.json 后重启服务。')
+                return self.reply(200, json.dumps(rows, ensure_ascii=False), 'application/json')
+            if self.path.startswith('/test-images/'):
+                index = self.path.removeprefix('/test-images/')
+                if index.isdecimal() and len(index) <= 6 and int(index) < len(rows):
+                    path = IMAGES / rows[int(index)]['filename']
+                    try:
+                        if path.resolve().parent != IMAGES.resolve():
+                            return self.reply(404, 'Not found')
+                        data = path.read_bytes()
+                    except OSError:
+                        return self.reply(404, 'Image unavailable')
+                    return self.reply(200, data, 'image/jpeg')
+            self.reply(404, 'Not found')
 
         def do_POST(self):
             if self.path != '/caption':

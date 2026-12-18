@@ -10,6 +10,7 @@ import sys
 import time
 from functools import partial
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import torch
@@ -180,7 +181,24 @@ def build_param_groups(model, lr, encoder_lr=None):
             {'params': decoder, 'lr': lr}]
 
 
-def main(argv=None):
+class TrainingData(NamedTuple):
+    config: dict
+    manifest: dict
+    vocab: Vocabulary
+    train: list
+    validation: list
+    examples: list
+
+
+class TrainingBatches(NamedTuple):
+    train: DataLoader
+    validation: DataLoader
+    examples: Flickr30kDataset
+    caption_rng: random.Random | None
+    loader_rng: torch.Generator | None
+
+
+def parse_args(argv):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--data', type=Path, default=Path('data/flickr30k'))
     p.add_argument('--output', type=Path, default=Path('outputs/experiment_b'))
@@ -213,7 +231,6 @@ def main(argv=None):
     p.add_argument('--fixed-caption', action='store_true', help='only for overfit/smoke checks')
     p.add_argument('--isolated-data-rng', action='store_true', help='isolate data randomness from model initialization')
     args = p.parse_args(argv)
-    isolated = args.isolated_data_rng or args.model != 'baseline'
     if args.attention_gate and args.model != 'attention':
         p.error('--attention-gate requires --model attention')
     if args.encoder == 'clip_rn50' and (args.model != 'attention' or args.attention_gate):
@@ -258,33 +275,39 @@ def main(argv=None):
         p.error('patience must be nonnegative')
     if min(args.limit, args.batch_size, args.epochs) < 1 or not math.isfinite(args.lr) or args.lr <= 0 or not math.isfinite(args.weight_decay) or args.weight_decay < 0:
         p.error('invalid training parameters')
-    if not torch.cuda.is_available():
-        raise RuntimeError('Experiment B requires CUDA')
-    random.seed(args.seed)
-    torch.manual_seed(args.seed)
-    torch.cuda.manual_seed_all(args.seed)
+    return args
+
+
+def prepare_training_data(args, isolated):
+    """Build the protocol metadata and vocabulary before touching the output directory."""
     annotation = args.data / 'dataset_flickr30k.json'
     digest = hashlib.sha256(annotation.read_bytes()).hexdigest()
     records = load_flickr30k_records(annotation)
     train, examples = select_records(records, args.limit, args.seed)
     if not records['val']:
         raise ValueError('empty validation set')
+
+    # Use all training captions even for short runs so the vocabulary stays comparable.
     vocab = Vocabulary.build((c for r in records['train'] for c in r['captions']), min_freq=5)
     config = {'seed': args.seed, 'limit': args.limit, 'batch_size': args.batch_size,
               'epochs': args.epochs, 'lr': args.lr, 'weight_decay': args.weight_decay,
               'data': str(args.data.resolve()), 'annotation_sha256': digest,
               'pretrained': True, 'freeze_encoder': True, 'workers': 0,
               'vocab_min_freq': 5, 'max_generation_length': 50}
+
+    # Keep the legacy baseline config unchanged: resume compares this dictionary exactly.
     if args.model != 'baseline' or isolated or args.fixed_caption:
         config.update(model=args.model, embed_dim=256, hidden_dim=512, dropout=0.3,
                       attention_dim=512, random_caption=not args.fixed_caption,
                       transform='resize224_imagenet_no_flip', isolated_data_rng=isolated)
+
     if args.encoder == 'clip_rn50':
         config.update(encoder=args.encoder, transform='resize224_clip_no_flip')
     elif args.encoder == 'siglip_b16':
         config.update(encoder=args.encoder, transform='resize224_siglip_no_flip')
         if args.siglip_grid_size == 14:
             config['siglip_grid_size'] = 14
+
     if args.attention_gate:
         config['attention_gate'] = True
     if args.siglip_train_last_block:
@@ -297,6 +320,13 @@ def main(argv=None):
                 'examples': [r['filename'] for r in examples]}
     if any(len(names) != len(set(names)) for names in manifest.values()):
         raise ValueError('duplicate filenames in dataset')
+    return TrainingData(config, manifest, vocab, train, records['val'], examples)
+
+
+def prepare_checkpoints(args, data):
+    """Check the requested start mode and prepare its output directory."""
+    config, manifest, vocab = data.config, data.manifest, data.vocab
+    # A warm start uses only model weights; resume and extension also restore training state.
     init_state = None
     if args.init_checkpoint:
         if not args.init_checkpoint.is_file():
@@ -308,7 +338,6 @@ def main(argv=None):
         config['init_checkpoint_epoch'] = init_epoch
     out = args.output
     latest = out / 'latest.pt'
-    best = out / 'best.pt'
     if args.resume:
         if not latest.is_file():
             raise FileNotFoundError(f'No checkpoint: {latest}')
@@ -331,36 +360,43 @@ def main(argv=None):
                 'checkpoint_sha256': args.extend_from_sha256.lower(), 'epoch': state['epoch'],
                 'restored': ['model', 'optimizer', 'history', 'rng', 'data_rng'],
             })
-    eval_transform = build_eval_transform(config)
+    return init_state, state
+
+
+def build_training_batches(args, data, isolated):
+    # Both splits use the same deterministic resize and normalization (no training flips).
+    eval_transform = build_eval_transform(data.config)
     image_dir = args.data / 'flickr30k-images'
+    # Separate caption and shuffle randomness from model initialization and dropout.
     caption_rng = random.Random(args.seed) if isolated else None
     data_generator = torch.Generator().manual_seed(args.seed) if isolated else None
-    train_ds = Flickr30kDataset(train, image_dir, vocab, eval_transform,
+    train_ds = Flickr30kDataset(data.train, image_dir, data.vocab, eval_transform,
                                random_caption=not args.fixed_caption, caption_rng=caption_rng)
-    val_ds = Flickr30kDataset(records['val'], image_dir, vocab, eval_transform)
-    example_ds = Flickr30kDataset(examples, image_dir, vocab, eval_transform)
-    collate = partial(collate_captions, pad_idx=vocab.pad_idx)
+    val_ds = Flickr30kDataset(data.validation, image_dir, data.vocab, eval_transform)
+    example_ds = Flickr30kDataset(data.examples, image_dir, data.vocab, eval_transform)
+    collate = partial(collate_captions, pad_idx=data.vocab.pad_idx)
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, num_workers=0,
                               pin_memory=True, collate_fn=collate, generator=data_generator)
-    val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, num_workers=0, pin_memory=True, collate_fn=collate)
-    device = torch.device('cuda')
-    load_pretrained = args.init_checkpoint is None and (state is None or args.encoder == 'resnet50')
-    model = build_caption_model(len(vocab), vocab.pad_idx, config, pretrained=load_pretrained).to(device)
+    val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False,
+                            num_workers=0, pin_memory=True, collate_fn=collate)
+    return TrainingBatches(train_loader, val_loader, example_ds, caption_rng, data_generator)
+
+
+def initialize_model(args, data, device, init_state, resume_state):
+    # Exact resume/extension weights are restored separately with the optimizer.
+    load_pretrained = args.init_checkpoint is None and (resume_state is None or args.encoder == 'resnet50')
+    model = build_caption_model(len(data.vocab), data.vocab.pad_idx, data.config,
+                                pretrained=load_pretrained).to(device)
     if init_state is not None:
         try:
             model.load_state_dict(init_state['model'], strict=True)
         except RuntimeError as error:
             raise ValueError('Init checkpoint model state does not match the configured model') from error
-        del init_state
-    parameter_counts = {'total': sum(p.numel() for p in model.parameters()),
-                        'trainable': sum(p.numel() for p in model.parameters() if p.requires_grad)}
-    atomic_json(out / 'parameters.json', parameter_counts)
-    optimizer = torch.optim.AdamW(build_param_groups(model, args.lr, args.encoder_lr),
-                                  lr=args.lr, weight_decay=args.weight_decay)
-    if isolated:
-        # Align post-initialization dropout RNG; local data streams stay independent.
-        torch.manual_seed(args.seed)
-        torch.cuda.manual_seed_all(args.seed)
+    return model
+
+
+def restore_training_progress(out, model, optimizer, state, batches):
+    """Restore an exact continuation and reconcile the on-disk history/best checkpoint."""
     history, start, best_val = [], 0, float('inf')
     if state is not None:
         model.load_state_dict(state['model'])
@@ -368,8 +404,10 @@ def main(argv=None):
         history, start, best_val = state['history'], state['epoch'], state['best_val']
         if len(history) != start or [x['epoch'] for x in history] != list(range(1, start + 1)):
             raise ValueError('Invalid checkpoint history')
+
         # latest is authoritative: repair a missing/stale best after an interrupted commit.
         best_epoch = min(history, key=lambda x: x['val_loss'])['epoch']
+        best = out / 'best.pt'
         if best_epoch == start:
             atomic_save(best, state)
         else:
@@ -377,22 +415,32 @@ def main(argv=None):
                 raise ValueError('Best checkpoint missing or inconsistent with latest')
         atomic_json(out / 'history.json', history)
         restore_rng(state['rng'])
-        if isolated:
-            caption_rng.setstate(state['data_rng']['caption'])
-            data_generator.set_state(state['data_rng']['loader'].cpu())
-    print(f'device={device} train_images={len(train_ds)} val_images={len(val_ds)} vocab={len(vocab)} start_epoch={start}', flush=True)
+        if batches.caption_rng is not None:
+            batches.caption_rng.setstate(state['data_rng']['caption'])
+            batches.loader_rng.set_state(state['data_rng']['loader'].cpu())
+    return history, start, best_val
+
+
+def train_epochs(args, data, batches, device, model, optimizer, progress, parameter_counts):
+    history, start, best_val = progress
+    vocab, out = data.vocab, args.output
+    latest, best = out / 'latest.pt', out / 'best.pt'
+    print(f'device={device} train_images={len(batches.train.dataset)} '
+          f'val_images={len(batches.validation.dataset)} vocab={len(vocab)} start_epoch={start}', flush=True)
     for epoch in range(start, args.epochs):
         if should_stop(history, args.patience):
             print(f'Early stopping: no validation improvement for {args.patience} epochs', flush=True)
             break
         t0 = time.monotonic()
-        train_loss = run_epoch(model, train_loader, device, vocab.pad_idx, optimizer)
-        val_loss = run_epoch(model, val_loader, device, vocab.pad_idx)
+        train_loss = run_epoch(model, batches.train, device, vocab.pad_idx, optimizer)
+        val_loss = run_epoch(model, batches.validation, device, vocab.pad_idx)
         if not math.isfinite(train_loss) or not math.isfinite(val_loss):
             raise RuntimeError('Non-finite loss')
+
+        # Generate the same validation examples each epoch for inspection, not for model selection.
         samples = []
-        for i, record in enumerate(examples):
-            image, _ = example_ds[i]
+        for i, record in enumerate(data.examples):
+            image, _ = batches.examples[i]
             ids = model.generate(image.unsqueeze(0).to(device), vocab.bos_idx, vocab.eos_idx, max_len=50)[0].tolist()
             samples.append({'filename': record['filename'], 'references': record['captions'],
                             'generated': vocab.decode(ids), 'eos_reached': vocab.eos_idx in ids})
@@ -401,10 +449,11 @@ def main(argv=None):
         history.append({'epoch': epoch + 1, 'train_loss': train_loss, 'val_loss': val_loss,
                         'lr': optimizer.param_groups[0]['lr'], 'seconds': time.monotonic() - t0, 'samples': samples})
         state = {'epoch': epoch + 1, 'model': model.state_dict(), 'optimizer': optimizer.state_dict(),
-                 'vocab': vocab.itos, 'config': config, 'manifest': manifest, 'history': history,
+                 'vocab': vocab.itos, 'config': data.config, 'manifest': data.manifest, 'history': history,
                  'best_val': best_val, 'rng': rng_state(), 'parameters': parameter_counts}
-        if isolated:
-            state['data_rng'] = {'caption': caption_rng.getstate(), 'loader': data_generator.get_state()}
+        if batches.caption_rng is not None:
+            state['data_rng'] = {'caption': batches.caption_rng.getstate(), 'loader': batches.loader_rng.get_state()}
+        # Commit latest first so resume can repair best/history if writing was interrupted.
         atomic_save(latest, state)
         if improved:
             atomic_save(best, state)
@@ -414,6 +463,36 @@ def main(argv=None):
             print(f'Early stopping: no validation improvement for {args.patience} epochs', flush=True)
             break
     print(f'Training finished: epochs={len(history)} best_val={best_val:.4f}', flush=True)
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    if not torch.cuda.is_available():
+        raise RuntimeError('Experiment B requires CUDA')
+    isolated = args.isolated_data_rng or args.model != 'baseline'
+    random.seed(args.seed)
+    torch.manual_seed(args.seed)
+    torch.cuda.manual_seed_all(args.seed)
+
+    data = prepare_training_data(args, isolated)
+    init_state, state = prepare_checkpoints(args, data)
+    batches = build_training_batches(args, data, isolated)
+    device = torch.device('cuda')
+    model = initialize_model(args, data, device, init_state, state)
+    del init_state
+    parameter_counts = {'total': sum(p.numel() for p in model.parameters()),
+                        'trainable': sum(p.numel() for p in model.parameters() if p.requires_grad)}
+    atomic_json(args.output / 'parameters.json', parameter_counts)
+
+    optimizer = torch.optim.AdamW(build_param_groups(model, args.lr, args.encoder_lr),
+                                  lr=args.lr, weight_decay=args.weight_decay)
+    if isolated:
+        # Align post-initialization dropout RNG; local data streams stay independent.
+        torch.manual_seed(args.seed)
+        torch.cuda.manual_seed_all(args.seed)
+    progress = restore_training_progress(args.output, model, optimizer, state, batches)
+    del state
+    train_epochs(args, data, batches, device, model, optimizer, progress, parameter_counts)
 
 
 if __name__ == '__main__':

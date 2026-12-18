@@ -4,12 +4,13 @@
 
 ## 快速上手：生成一张图的描述
 
+下面的运行命令都在下载或解压后的 `image-captioning` 根目录执行（能看到 `README.md` 和 `scripts/`）。如果终端已经在该目录，不需要再执行 `cd`。
+
 ### 浏览器拖图演示（推荐）
 
-本机已有环境和演示权重时，运行：
+环境和演示权重准备好后，运行：
 
 ```bash
-cd ~/projects/image-captioning
 .venv/bin/python -m scripts.caption_web
 ```
 
@@ -17,13 +18,23 @@ cd ~/projects/image-captioning
 
 新机器先按下方说明安装环境和准备权重。若使用发行版，启动命令末尾加 `--checkpoint flickr30k-course-demo-decoder.safetensors --siglip-weights model.safetensors`；其他完整权重只需加 `--checkpoint /path/to/best.pt`。
 
+### 浏览测试集
+
+同一网页点击「测试集浏览」，用「上一张」「下一张」「随机一张」对照原图、模型预测和 5 条人工参考描述。这里展示**最终演示版的 1,000 图补测记录**，不会重新推理，也不会随启动时的 `--checkpoint` 改变。切回「上传图片」或直接拖入图片可继续实时推理。
+
+浏览功能需要以下本地文件，准备好后重启服务：
+
+- `outputs/siglip_grid14_followup/demo_posthoc_test_beam3/predictions.json`：已保存的逐图结果。
+- `data/flickr30k/flickr30k-images/`：与记录中文件名对应的 Flickr30k 原图。
+
+没有这些文件仍可使用上传推理。
+
 ### 直接运行我们训练好的模型
 
-本机已有 `.venv`、完整权重和示例图片，直接在 `main` 上运行。换一张图时只改 `IMAGE`：
+已有 `.venv` 和完整演示权重时，在仓库根目录运行。把 `IMAGE` 改成你自己的图片路径：
 
 ```bash
-cd ~/projects/image-captioning
-IMAGE='data/flickr30k/flickr30k-images/399226846.jpg'
+IMAGE='/path/to/photo.jpg'
 HF_HUB_OFFLINE=1 .venv/bin/python scripts/caption_image.py "$IMAGE" \
   --checkpoint outputs/siglip_grid14_followup/lastblock_prep/frozen/best.pt \
   --beam-size 3

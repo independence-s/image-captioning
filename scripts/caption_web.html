@@ -28,10 +28,29 @@ h2{margin:0;color:#00030288;font-size:20px;letter-spacing:.06em}
 #pick:hover{background:#124b39}
 footer{margin:18px 4px;overflow-wrap:anywhere}
 @media(max-width:720px){main{margin:4vh auto}section{grid-template-columns:1fr;padding:10px}#drop{min-height:240px;height:42vh}#result{padding:16px 0 24px}}
+[hidden]{display:none!important}
+nav,.controls{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+nav{margin-bottom:20px;background:#e5ebe6;border-radius:12px;padding:4px}
+nav button,.controls button{padding:8px 16px;border-radius:9px;border:0;background:transparent}
+nav button[aria-pressed=true],.controls button:hover{background:#186548;color:white}
+.controls{justify-content:center;margin-top:14px}
+.controls button{background:#e8efe9}
+#testPhoto{position:relative;min-height:320px;height:48vh;border-radius:14px;overflow:hidden;display:grid;place-items:center;background:#edf2ee}
+#browse article{padding:12px 24px}
+#prediction{font:clamp(22px,2vw,30px)/1.35 Georgia,serif;margin:10px 0 22px;overflow-wrap:anywhere}
+#refs{padding-left:22px;margin:8px 0 0}
+#refs li{margin-bottom:8px;line-height:1.4}
+#refs li::marker{color:#287b5c}
+#testName{display:block;text-align:center;margin-top:8px}
+#notice{color:#963620}
+@media(max-width:720px){#browse article{padding:18px 6px}#testPhoto{min-height:220px;height:36vh}.controls button{padding:8px 11px}}
 </style>
 <main>
-  <header><h1>图像描述</h1></header>
-  <section>
+  <header><h1>图像描述</h1><nav aria-label="演示模式">
+    <button id="liveTab" aria-pressed="true">上传图片</button>
+    <button id="testTab" aria-pressed="false">测试集浏览</button>
+  </nav></header>
+  <section id="live">
     <input id="file" type="file" accept="image/jpeg,image/png,image/webp" hidden>
     <button id="drop" aria-label="选择或拖入图片">
       <span><svg viewBox="0 0 48 48" aria-hidden="true"><rect x="5" y="7" width="38" height="34" rx="5"/><circle cx="16" cy="18" r="4"/><path d="m5 35 11-9 7 6 10-12 10 10"/></svg>
@@ -44,10 +63,74 @@ footer{margin:18px 4px;overflow-wrap:anywhere}
       <button id="pick">选择图片</button>
     </article>
   </section>
-  <footer><span id="name">Flickr30k</span><span>SigLIP + Attention / LSTM &nbsp; · &nbsp; Beam 3</span></footer>
+  <p id="notice" role="status" hidden></p>
+  <section id="browse" hidden>
+    <div>
+      <div id="testPhoto"><span id="photoStatus"></span><img id="sample" alt="测试集原图" hidden></div>
+      <small id="testName"></small>
+      <div class="controls">
+        <button id="prev">上一张</button><button id="random">随机一张</button><button id="next">下一张</button>
+      </div>
+    </div>
+    <article aria-live="polite">
+      <h2>最终演示版 · 已保存预测</h2>
+      <p id="prediction" lang="en"></p>
+      <h2>人工参考描述</h2>
+      <ol id="refs" lang="en"></ol>
+    </article>
+  </section>
+  <footer><span id="name">Flickr30k</span><span id="testLabel" hidden>Flickr30k 测试集 · 补测结果，非实时推理</span><span>SigLIP + Attention / LSTM &nbsp; · &nbsp; Beam 3</span></footer>
 </main>
 <script>
 const $ = id => document.getElementById(id);
+let rows, index = 0;
+function showSample(position) {
+  index = (position + rows.length) % rows.length;
+  const row = rows[index];
+  $('testName').textContent = `${index + 1} / ${rows.length} · ${row.filename}`;
+  $('prediction').textContent = row.generated || '（模型未生成描述）';
+  $('refs').replaceChildren(...row.references.map(text => {
+    const item = document.createElement('li');
+    item.textContent = text;
+    return item;
+  }));
+  const photo = $('sample');
+  photo.hidden = true;
+  $('photoStatus').textContent = '正在读取图片…';
+  photo.onload = () => { photo.hidden = false; $('photoStatus').textContent = ''; };
+  photo.onerror = () => { $('photoStatus').textContent = '未找到原图，请检查本地 Flickr30k 图片目录。'; };
+  photo.src = `/test-images/${index}`;
+}
+async function switchMode(browse) {
+  $('liveTab').setAttribute('aria-pressed', !browse);
+  $('testTab').setAttribute('aria-pressed', browse);
+  $('live').hidden = $('name').hidden = browse;
+  $('testLabel').hidden = !browse;
+  $('notice').hidden = $('browse').hidden = true;
+  if (!browse) return;
+  if (!rows) {
+    $('notice').textContent = '正在读取测试结果…';
+    $('notice').hidden = false;
+    try {
+      const response = await fetch('/test-set');
+      if (!response.ok) throw Error(await response.text());
+      rows = await response.json();
+    } catch (error) {
+      $('notice').textContent = error.message;
+      return;
+    }
+  }
+  if (!$('live').hidden) return;
+  $('notice').hidden = true;
+  $('browse').hidden = false;
+  showSample(index);
+}
+$('liveTab').onclick = () => switchMode(false);
+$('testTab').onclick = () => switchMode(true);
+$('prev').onclick = () => showSample(index - 1);
+$('next').onclick = () => showSample(index + 1);
+$('random').onclick = () => showSample(index + 1 + Math.floor(Math.random() * (rows.length - 1)));
+
 const file = $('file'), preview = $('preview'), result = $('result');
 $('drop').onclick = $('pick').onclick = () => file.click();
 file.onchange = () => { select(file.files[0]); file.value = ''; };
@@ -56,6 +139,7 @@ window.ondragleave = e => { if (!e.relatedTarget) document.body.classList.remove
 window.ondrop = e => {
   e.preventDefault();
   document.body.classList.remove('drag');
+  if (e.dataTransfer.files.length) switchMode(false);
   select(e.dataTransfer.files[0]);
 };
 let current;
@@ -73,8 +157,11 @@ async function select(image) {
   try {
     if (!['image/jpeg','image/png','image/webp'].includes(image.type)) throw Error('请选择 JPG、PNG 或 WebP 图片。');
     if (image.size > 15 * 1024 * 1024) throw Error('请使用 15 MB 以内的图片。');
-    preview.src = URL.createObjectURL(image);
-    await preview.decode().catch(() => { throw Error('图片无法打开，请换一张。'); });
+    await new Promise((resolve, reject) => {
+      preview.onload = resolve;
+      preview.onerror = () => reject(Error('图片无法打开，请换一张。'));
+      preview.src = URL.createObjectURL(image);
+    });
     if (request !== current) return;
     preview.hidden = false;
     const response = await fetch('/caption', {
