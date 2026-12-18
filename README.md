@@ -8,15 +8,17 @@
 
 ### 浏览器拖图演示（推荐）
 
-环境和演示权重准备好后，运行：
+第一次使用，去 [v1.0.0 发布页](https://github.com/independence-s/image-captioning/releases/tag/v1.0.0)下载 **Source code (zip)** 和 [完整演示权重包](https://github.com/independence-s/image-captioning/releases/download/v1.0.0/flickr30k-v1.0.0-demo-weights.zip)。先解压源码并[安装依赖](#在新机器上准备环境)，再把权重包里的 `flickr30k-course-demo-decoder.safetensors` 和 `model.safetensors` 放在仓库根目录（和本文件同一级）。不需要分别找两份权重，也不用重训或下载 Flickr30k。
 
 ```bash
-.venv/bin/python -m scripts.caption_web
+HF_HUB_OFFLINE=1 .venv/bin/python -m scripts.caption_web \
+  --checkpoint flickr30k-course-demo-decoder.safetensors \
+  --siglip-weights model.safetensors
 ```
 
 等终端打印地址，用 Windows 浏览器打开 [http://127.0.0.1:8765/](http://127.0.0.1:8765/)。直接从文件夹拖入图片，或点击选择，即可预览原图并自动生成英文描述。支持 JPG、PNG、WebP，每张不超过 15 MB、3,600 万像素。换图时复用模型，不用重启。服务只监听本机，不保存上传的图片。终端按 `Ctrl+C` 停止。
 
-新机器先按下方说明安装环境和准备权重。若使用发行版，启动命令末尾加 `--checkpoint flickr30k-course-demo-decoder.safetensors --siglip-weights model.safetensors`；其他完整权重只需加 `--checkpoint /path/to/best.pt`。
+已有完整 `.pt` 权重时，可改用 `.venv/bin/python -m scripts.caption_web --checkpoint /path/to/best.pt`。
 
 ### 浏览测试集
 
@@ -42,7 +44,7 @@ HF_HUB_OFFLINE=1 .venv/bin/python scripts/caption_image.py "$IMAGE" \
 
 ### 在新机器上准备环境
 
-克隆私有仓库的 `main` 分支。Git 不含训练权重和示例图，请准备自己的图片；没有完整 `.pt` 时使用下方的发行版。
+如果已经下载并解压源码，从下面的 `uv venv` 开始，在仓库根目录执行；否则可以先克隆 `main`。源码包不含权重和示例图片，推理用自己的图片即可。
 
 ```bash
 git clone --branch main https://github.com/independence-s/image-captioning.git
@@ -55,7 +57,7 @@ uv pip install --python .venv/bin/python -r requirements.txt
 
 ### 已有完整 checkpoint
 
-在仓库根目录运行，把 `CKPT` 和 `IMAGE` 改成实际路径。如果只有私有 Release 的解码器，没有完整 `.pt`，直接看下一节。在 WSL 下，Windows 的 `D:\Photos\my photo.jpg` 对应 `/mnt/d/Photos/my photo.jpg`。
+在仓库根目录运行，把 `CKPT` 和 `IMAGE` 改成实际路径。如果用的是 Release 的权重包，直接看下一节。在 WSL 下，Windows 的 `D:\Photos\my photo.jpg` 对应 `/mnt/d/Photos/my photo.jpg`。
 
 ```bash
 PYTHON=.venv/bin/python
@@ -70,7 +72,7 @@ HF_HUB_OFFLINE=1 "$PYTHON" scripts/caption_image.py "$IMAGE" \
 
 ### 没有完整 checkpoint：使用发行版
 
-将 [私有 Release 的自训解码器](https://github.com/independence-s/image-captioning/releases/tag/course-demo-decoder-v1) `flickr30k-course-demo-decoder.safetensors`（约 59.6 MB）和[固定版本的第三方 SigLIP 权重](https://huggingface.co/timm/vit_base_patch16_siglip_224.v2_webli/resolve/4c3661e5ac879a276ddc5ddc6d3f0ecc78fd5d82/model.safetensors) `model.safetensors`（约 372 MB）放在仓库根目录。准备好后可离线运行：
+把上面的完整权重包解压到仓库根目录，可执行 `sha256sum -c SHA256SUMS` 校验两个权重文件。把 `IMAGE` 改成自己的图片路径，即可离线运行：
 
 ```bash
 PYTHON=.venv/bin/python
@@ -92,5 +94,3 @@ HF_HUB_OFFLINE=1 "$PYTHON" scripts/caption_image.py "$IMAGE" \
 | **最终演示版：从第 14 轮接着训练解码器 3 轮** | **0.3295** | **0.7400** |
 
 BLEU-4 看生成句子和人工描述有多少用词及短语重合；CIDEr 更重视多条人工描述中一致出现、且能区分这张图的词和短语。两项指标都是越高越好。可以在网页的「测试集浏览」里对照原图、模型预测和人工描述。
-
-第 14 轮版本是在第一次 SigLIP 测试前选好的。续训 3 轮的演示版则先在验证集上选定，之后才拿同一批测试图补测。表里只放测试集分数，不把验证集分数混进来比较。
