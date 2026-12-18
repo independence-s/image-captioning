@@ -343,7 +343,7 @@ def prepare_checkpoints(args, data):
             raise FileNotFoundError(f'No checkpoint: {latest}')
         state = torch.load(latest, map_location='cpu', weights_only=True)
         if 'manifest' not in state or 'annotation_sha256' not in state.get('config', {}):
-            raise ValueError('Pre-protocol checkpoint: resume it with the original train.py, not this experiment runner')
+            raise ValueError('Pre-protocol checkpoint: resume it with train.py from the original training revision')
         if state['config'] != config or state['manifest'] != manifest or state['vocab'] != vocab.itos:
             raise ValueError('Resume configuration, data, subset or vocabulary mismatch')
         if json.loads((out / 'config.json').read_text()) != config or json.loads((out / 'manifest.json').read_text()) != manifest:
